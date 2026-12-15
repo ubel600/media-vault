@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Film, Play, Square } from "lucide-react";
+import { ExternalLink, Film } from "lucide-react";
 import {
   CardDisplayOptions,
   TagItem,
@@ -22,7 +22,6 @@ interface Props {
   inlinePlayingVideoId: number | null;
   onSelect: (video: VideoItem, event: React.MouseEvent) => void;
   onInlinePlay: (video: VideoItem) => void;
-  onStopInlinePlay: () => void;
   onPlay: (video: VideoItem) => void;
   onContextMenu: (video: VideoItem, event: React.MouseEvent) => void;
 }
@@ -42,7 +41,6 @@ export const VirtualVideoGrid: React.FC<Props> = ({
   inlinePlayingVideoId,
   onSelect,
   onInlinePlay,
-  onStopInlinePlay,
   onPlay,
   onContextMenu,
 }) => {
@@ -178,8 +176,12 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                 width: `${layout.actualCardWidth}px`,
                 height: `${layout.cardHeight}px`,
               }}
-              onClick={(e) => onSelect(video, e)}
-              onDoubleClick={() => onPlay(video)}
+              onClick={(e) => {
+                onSelect(video, e);
+                if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                  onInlinePlay(video);
+                }
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 onContextMenu(video, e);
@@ -229,43 +231,17 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                   </span>
                 )}
 
-                {/* 右上: クイックタグパネル下部で再生（そのままタグ付与可能） */}
-                {inlinePlayingVideoId === video.id ? (
-                  <button
-                    type="button"
-                    className="thumb-corner-btn thumb-btn-top-right always-visible"
-                    style={{ background: "var(--accent)", borderColor: "var(--accent)" }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onStopInlinePlay();
-                    }}
-                    title="右パネルの再生を停止"
-                  >
-                    <Square size={12} fill="currentColor" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="thumb-corner-btn thumb-btn-top-right"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onInlinePlay(video);
-                    }}
-                    title="右のタグパネル下部で再生（そのままタグ付与可能）"
-                  >
-                    <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
-                  </button>
-                )}
-
-                {/* 右下: 固定サイズ別ウィンドウで再生 */}
+                {/* 右上: 別ウィンドウで再生 */}
                 <button
                   type="button"
-                  className="thumb-corner-btn thumb-btn-bottom-right"
+                  className={`thumb-corner-btn thumb-btn-top-right ${
+                    inlinePlayingVideoId === video.id ? "always-visible" : ""
+                  }`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onPlay(video);
                   }}
-                  title="固定サイズ別ウィンドウで再生"
+                  title="別ウィンドウで再生"
                 >
                   <ExternalLink size={13} />
                 </button>

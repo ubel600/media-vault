@@ -739,10 +739,12 @@ async fn inspect_cache(state: State<'_, AppState>) -> Result<CacheStats, String>
 async fn cleanup_orphan_cache(
     state: State<'_, AppState>,
     include_transcoded: bool,
+    include_multi_thumbs: Option<bool>,
 ) -> Result<CacheCleanupResult, String> {
     let db = state.db.clone();
     let thumb_dir = state.thumb_dir.clone();
     let transcode_dir = state.transcode_dir.clone();
+    let clear_multi = include_multi_thumbs.unwrap_or(false);
 
     tauri::async_runtime::spawn_blocking(move || {
         let (valid_ids, valid_hashes) = db.get_valid_cache_keys()?;
@@ -756,7 +758,8 @@ async fn cleanup_orphan_cache(
                     continue;
                 }
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if is_orphan_thumb_file(name, &valid_ids, &valid_hashes) {
+                let is_multi = name.starts_with("m_") && name.ends_with(".jpg");
+                if (clear_multi && is_multi) || is_orphan_thumb_file(name, &valid_ids, &valid_hashes) {
                     let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                     if std::fs::remove_file(&path).is_ok() {
                         deleted_files += 1;

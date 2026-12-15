@@ -31,7 +31,7 @@ export const PlayerApp: React.FC = () => {
   const [srcUrl, setSrcUrl] = useState<string>("");
   const [transcoding, setTranscoding] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [loop, setLoop] = useState(true);
+  const [loop, setLoop] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [thumbSaved, setThumbSaved] = useState(false);
   const [seekToast, setSeekToast] = useState<string | null>(null);

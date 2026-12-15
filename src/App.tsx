@@ -142,7 +142,7 @@ export const App: React.FC = () => {
   });
   const [rightWidth, setRightWidth] = useState<number>(() => {
     const n = Number(localStorage.getItem("mv_right_width"));
-    return Number.isFinite(n) && n >= 180 && n <= 480 ? n : 260;
+    return Number.isFinite(n) && n >= 180 && n <= 720 ? n : 260;
   });
   const [draggingSide, setDraggingSide] = useState<"left" | "right" | null>(null);
 
@@ -150,13 +150,14 @@ export const App: React.FC = () => {
     e.preventDefault();
     const startX = e.clientX;
     const initial = side === "left" ? leftWidth : rightWidth;
+    const maxW = side === "right" ? 720 : 480;
     setDraggingSide(side);
 
     const onMove = (ev: MouseEvent) => {
       const dx = ev.clientX - startX;
       const next = Math.max(
         180,
-        Math.min(480, side === "left" ? initial + dx : initial - dx)
+        Math.min(maxW, side === "left" ? initial + dx : initial - dx)
       );
       if (side === "left") {
         setLeftWidth(next);
@@ -169,7 +170,7 @@ export const App: React.FC = () => {
       const dx = ev.clientX - startX;
       const next = Math.max(
         180,
-        Math.min(480, side === "left" ? initial + dx : initial - dx)
+        Math.min(maxW, side === "left" ? initial + dx : initial - dx)
       );
       localStorage.setItem(
         side === "left" ? "mv_left_width" : "mv_right_width",
@@ -509,26 +510,13 @@ export const App: React.FC = () => {
     <div className="app-shell">
       {/* 左サイドバー */}
       <aside className="sidebar" style={{ width: leftWidth }}>
-        <div className="sidebar-brand">
-          <div className="brand-icon">
-            <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
-          </div>
-          <div>
-            <div className="brand-title">MediaVault</div>
-            <div className="brand-sub">高速ローカル動画管理</div>
-          </div>
-        </div>
-
         <div className="sidebar-scroll">
           {/* アクション */}
           <div className="sidebar-section">
-            <button className="btn btn-primary" onClick={handleAddFolder}>
-              <FolderPlus size={14} /> フォルダを追加
-            </button>
             <div style={{ display: "flex", gap: 6 }}>
               {scanning ? (
                 <button
-                  className="btn btn-danger"
+                  className="btn btn-danger btn-sm"
                   style={{ flex: 1 }}
                   onClick={handleCancelScan}
                   title="スキャンを安全に中断します（次回再スキャンで続きから再開）"
@@ -537,7 +525,7 @@ export const App: React.FC = () => {
                 </button>
               ) : (
                 <button
-                  className="btn"
+                  className="btn btn-sm"
                   style={{ flex: 1 }}
                   onClick={handleScanAll}
                   disabled={folders.length === 0}
@@ -546,7 +534,7 @@ export const App: React.FC = () => {
                 </button>
               )}
               <button
-                className="btn"
+                className="btn btn-sm"
                 style={{ flex: 1 }}
                 onClick={() => setShowDuplicateModal(true)}
                 title="解像度違いでも同じ内容の重複動画を検出"
@@ -560,6 +548,14 @@ export const App: React.FC = () => {
           <div className="sidebar-section">
             <div className="section-header">
               <span>フォルダ</span>
+              <button
+                className="btn btn-sm"
+                style={{ padding: "1px 6px", fontSize: 10 }}
+                onClick={handleAddFolder}
+                title="監視フォルダを追加"
+              >
+                <FolderPlus size={11} /> 追加
+              </button>
             </div>
             <div className="sidebar-folders-list">
               <div
@@ -1071,7 +1067,6 @@ export const App: React.FC = () => {
             inlinePlayingVideoId={inlinePlaying?.video.id ?? null}
             onSelect={handleSelectVideo}
             onInlinePlay={handleInlinePlay}
-            onStopInlinePlay={() => setInlinePlaying(null)}
             onPlay={handlePlayVideo}
             onContextMenu={(video, e) => {
               if (!selectedVideoIds.has(video.id)) {

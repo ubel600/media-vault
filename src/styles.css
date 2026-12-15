@@ -1020,13 +1020,26 @@ body,
 .quick-tag-panel {
   width: 260px;
   min-width: 180px;
-  max-width: 480px;
+  max-width: 720px;
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+.panel-resizer-h {
+  height: 6px;
+  cursor: row-resize;
+  background: var(--border);
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+
+.panel-resizer-h:hover,
+.panel-resizer-h.dragging {
+  background: rgba(59, 130, 246, 0.75);
 }
 
 .quick-tag-header {
@@ -1141,12 +1154,12 @@ body,
 
 .quick-player-stage {
   width: 100%;
-  aspect-ratio: 16 / 9;
   background: #000;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  position: relative;
 }
 
 .quick-player-video {

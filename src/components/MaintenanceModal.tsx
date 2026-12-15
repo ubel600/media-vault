@@ -12,6 +12,7 @@ export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
   const [loading, setLoading] = useState(true);
   const [cleaning, setCleaning] = useState(false);
   const [includeTranscoded, setIncludeTranscoded] = useState(false);
+  const [includeMultiThumbs, setIncludeMultiThumbs] = useState(false);
   const [result, setResult] = useState<CacheCleanupResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +40,7 @@ export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
     try {
       const res = await invoke<CacheCleanupResult>("cleanup_orphan_cache", {
         includeTranscoded,
+        includeMultiThumbs,
       });
       setResult(res);
       await loadStats();
@@ -130,6 +132,24 @@ export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
             変換再生用の一時キャッシュ（transcoded）も同時に削除する
           </label>
 
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 12,
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={includeMultiThumbs}
+              onChange={(e) => setIncludeMultiThumbs(e.target.checked)}
+              disabled={cleaning}
+            />
+            5枚サムネイルキャッシュをすべてクリアして作り直す
+          </label>
+
           {error && (
             <div style={{ color: "#fca5a5", fontSize: 12 }}>{error}</div>
           )}
@@ -164,11 +184,15 @@ export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
             </button>
             <button
               className="btn btn-danger"
-              disabled={cleaning || loading || targetCount === 0}
+              disabled={cleaning || loading || (targetCount === 0 && !includeMultiThumbs)}
               onClick={handleCleanup}
             >
               <Trash2 size={13} />
-              {cleaning ? "削除中..." : `不要キャッシュを削除 (${targetCount}件)`}
+              {cleaning
+                ? "削除中..."
+                : includeMultiThumbs
+                ? "キャッシュを削除"
+                : `不要キャッシュを削除 (${targetCount}件)`}
             </button>
           </div>
         </div>

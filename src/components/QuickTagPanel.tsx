@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ExternalLink, Plus, Tag, X } from "lucide-react";
-import { TAG_COLORS, TagItem, VideoItem, thumbUrl } from "../types";
+import { Check, ExternalLink, Pause, Play, Plus, Tag, Volume2, VolumeX, X } from "lucide-react";
+import { TAG_COLORS, TagItem, VideoItem, formatDuration, thumbUrl } from "../types";
 
 interface Props {
   tags: TagItem[];
@@ -29,6 +29,128 @@ export const QuickTagPanel: React.FC<Props> = ({
   const [input, setInput] = useState("");
   const [busyTagId, setBusyTagId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [seekToast, setSeekToast] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(1.0);
+  const [muted, setMuted] = useState(false);
+  const [playerHeight, setPlayerHeight] = useState<number>(() => {
+    const n = Number(localStorage.getItem("mv_mini_player_height"));
+    return Number.isFinite(n) && n >= 110 && n <= 600 ? n : 190;
+  });
+  const [draggingHeight, setDraggingHeight] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
+  const draggingSeekRef = useRef(false);
+  const seekToastTimerRef = useRef<number | null>(null);
+
+  const startResizePlayerHeight = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const initial = playerHeight;
+    setDraggingHeight(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const dy = startY - ev.clientY;
+      const next = Math.max(110, Math.min(600, initial + dy));
+      setPlayerHeight(next);
+    };
+
+    const onUp = (ev: MouseEvent) => {
+      const dy = startY - ev.clientY;
+      const next = Math.max(110, Math.min(600, initial + dy));
+      localStorage.setItem("mv_mini_player_height", String(next));
+      setDraggingHeight(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  useEffect(() => {
+    setCurrentTime(0);
+    setDuration(0);
+    setIsPlaying(false);
+  }, [inlinePlaying?.url]);
+
+  const seekToClientX = useCallback((clientX: number) => {
+    const bar = seekBarRef.current;
+    const video = videoRef.current;
+    if (!bar || !video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const next = ratio * video.duration;
+    video.currentTime = next;
+    setCurrentTime(next);
+  }, []);
+
+  const handleMiniSeekMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    draggingSeekRef.current = true;
+    seekToClientX(e.clientX);
+    const onMove = (ev: MouseEvent) => {
+      if (draggingSeekRef.current) seekToClientX(ev.clientX);
+    };
+    const onUp = () => {
+      draggingSeekRef.current = false;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const toggleMiniPlayPause = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+  };
+
+  const miniProgressPercent =
+    duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
+
+  const handleMiniWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY === 0) return;
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    e.preventDefault();
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
+    const dir = e.deltaY > 0 ? 1 : -1;
+
+    let step: number;
+    let prefix = "";
+    if (e.shiftKey) {
+      step = 1;
+    } else if (relRatio < 1 / 3) {
+      step = Math.max(1, Math.round(video.duration * 0.05));
+      prefix = dir > 0 ? "+5%" : "-5%";
+    } else if (relRatio < 2 / 3) {
+      step = 30;
+    } else {
+      step = 10;
+    }
+
+    const delta = dir * step;
+    const nextTime = Math.max(0, Math.min(video.duration, video.currentTime + delta));
+    video.currentTime = nextTime;
+    const secSign = delta > 0 ? `+${delta}秒` : `${delta}秒`;
+    const label = prefix ? `${prefix} (${secSign})` : secSign;
+    setSeekToast(`${label} (${formatDuration(nextTime * 1000)})`);
+
+    if (seekToastTimerRef.current !== null) {
+      window.clearTimeout(seekToastTimerRef.current);
+    }
+    seekToastTimerRef.current = window.setTimeout(() => {
+      setSeekToast(null);
+      seekToastTimerRef.current = null;
+    }, 850);
+  }, []);
 
   const selectedIds = useMemo(
     () => selectedVideos.map((v) => v.id),
@@ -239,49 +361,162 @@ export const QuickTagPanel: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 下部: サイドパネル内ミニ再生領域 */}
+      {/* 下部: サイドパネル内ミニ再生領域（上下ドラッグで高さ調整可能） */}
       {inlinePlaying && (
-        <div className="quick-player-box">
-          <div className="quick-player-header">
-            <span
-              style={{
-                flex: 1,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                fontWeight: 600,
-              }}
-              title={inlinePlaying.video.filename}
+        <>
+          <div
+            className={`panel-resizer-h ${draggingHeight ? "dragging" : ""}`}
+            onMouseDown={startResizePlayerHeight}
+            onDoubleClick={() => {
+              setPlayerHeight(190);
+              localStorage.setItem("mv_mini_player_height", "190");
+            }}
+            title="上下ドラッグでタグ欄と再生画面の高さ比率を調整（ダブルクリックでリセット）"
+          />
+          <div className="quick-player-box">
+            <div className="quick-player-header">
+              <span
+                style={{
+                  flex: 1,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  fontWeight: 600,
+                }}
+                title={inlinePlaying.video.filename}
+              >
+                {inlinePlaying.video.filename}
+              </span>
+              <button
+                className="btn-icon"
+                title="別ウィンドウで開く"
+                onClick={() => onOpenWindowPlay(inlinePlaying.video)}
+              >
+                <ExternalLink size={12} />
+              </button>
+              <button
+                className="btn-icon"
+                title="再生を閉じる"
+                onClick={onStopInlinePlay}
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <div
+              className="quick-player-stage"
+              style={{ height: `${playerHeight}px` }}
+              onWheel={handleMiniWheel}
             >
-              {inlinePlaying.video.filename}
-            </span>
-            <button
-              className="btn-icon"
-              title="別ウィンドウで開く"
-              onClick={() => onOpenWindowPlay(inlinePlaying.video)}
-            >
-              <ExternalLink size={12} />
-            </button>
-            <button
-              className="btn-icon"
-              title="再生を閉じる"
-              onClick={onStopInlinePlay}
-            >
-              <X size={13} />
-            </button>
-          </div>
-          <div className="quick-player-stage">
             <video
               key={inlinePlaying.url}
+              ref={videoRef}
               src={inlinePlaying.url}
               className="quick-player-video"
-              controls
               autoPlay
-              loop
               playsInline
+              onClick={toggleMiniPlayPause}
+              onLoadedMetadata={() => {
+                if (videoRef.current) {
+                  videoRef.current.volume = volume;
+                  videoRef.current.muted = muted;
+                  setDuration(videoRef.current.duration || 0);
+                  setCurrentTime(videoRef.current.currentTime || 0);
+                }
+              }}
+              onTimeUpdate={() => {
+                if (videoRef.current && !draggingSeekRef.current) {
+                  setCurrentTime(videoRef.current.currentTime || 0);
+                }
+              }}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              onVolumeChange={() => {
+                if (videoRef.current) {
+                  setVolume(videoRef.current.volume);
+                  setMuted(videoRef.current.muted);
+                }
+              }}
             />
+            {seekToast && (
+              <div
+                className="player-seek-toast"
+                style={{ top: 8, padding: "3px 10px", fontSize: 11 }}
+              >
+                {seekToast}
+              </div>
+            )}
           </div>
-        </div>
+          <div className="player-controls" style={{ padding: "4px 10px 8px", gap: 4 }}>
+            <div
+              ref={seekBarRef}
+              className="player-seek-hitarea"
+              onMouseDown={handleMiniSeekMouseDown}
+              title="クリックまたはドラッグで再生位置を移動"
+            >
+              <div className="player-seek-track">
+                <div
+                  className="player-seek-fill"
+                  style={{ width: `${miniProgressPercent}%` }}
+                />
+              </div>
+              <div
+                className="player-seek-thumb"
+                style={{ left: `${miniProgressPercent}%` }}
+              />
+            </div>
+            <div className="player-controls-row" style={{ gap: 6, fontSize: 11 }}>
+              <button
+                className="btn-icon"
+                onClick={toggleMiniPlayPause}
+                title="再生 / 一時停止"
+              >
+                {isPlaying ? <Pause size={13} /> : <Play size={13} fill="currentColor" />}
+              </button>
+              <span>
+                {formatDuration(currentTime * 1000)} / {formatDuration(duration * 1000)}
+              </span>
+              <div
+                style={{
+                  marginLeft: "auto",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 4,
+                }}
+              >
+                <button
+                  className="btn-icon"
+                  onClick={() => {
+                    if (videoRef.current) {
+                      videoRef.current.muted = !videoRef.current.muted;
+                    }
+                  }}
+                  title="ミュート切替"
+                >
+                  {muted || volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setVolume(v);
+                    setMuted(v === 0);
+                    if (videoRef.current) {
+                      videoRef.current.volume = v;
+                      videoRef.current.muted = v === 0;
+                    }
+                  }}
+                  style={{ width: 60 }}
+                  title="音量"
+                />
+              </div>
+            </div>
+          </div>
+          </div>
+        </>
       )}
     </aside>
   );

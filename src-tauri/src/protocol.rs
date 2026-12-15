@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tauri::http::{header, Request, Response, StatusCode};
 
 use crate::db::Database;
-use crate::media::generate_scene_thumbnail;
+use crate::media::{generate_scene_thumbnail, probe_video};
 
 /// 拡張子から動画の MIME タイプを判定
 fn guess_video_mime(path: &Path) -> &'static str {
@@ -74,7 +74,12 @@ pub fn handle_thumb_protocol(
             if let Ok(Some((video_path, duration_ms))) = db.get_video_path_and_duration(id) {
                 let p = Path::new(&video_path);
                 if p.exists() {
-                    let _ = generate_scene_thumbnail(p, &cache_file, duration_ms, slot);
+                    let effective_dur = if duration_ms > 500 {
+                        duration_ms
+                    } else {
+                        probe_video(p).duration_ms
+                    };
+                    let _ = generate_scene_thumbnail(p, &cache_file, effective_dur, slot);
                 }
             }
         }
