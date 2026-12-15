@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -13,6 +13,7 @@ import {
   Play,
   Repeat,
   RefreshCw,
+  Tag,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -20,6 +21,8 @@ import {
   PLAYER_SIZE_PRESETS,
   PlayVideoPayload,
   PlayerSizeConfig,
+  TAG_COLORS,
+  TagItem,
   formatDuration,
 } from "./types";
 
@@ -37,6 +40,14 @@ export const PlayerApp: React.FC = () => {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1.0);
   const [muted, setMuted] = useState(false);
+  const [allTags, setAllTags] = useState<TagItem[]>([]);
+  const [videoTagIds, setVideoTagIds] = useState<number[]>([]);
+  const [showTagBar, setShowTagBar] = useState<boolean>(() => {
+    const saved = localStorage.getItem("mv_player_show_tags");
+    return saved === null ? true : saved === "1";
+  });
+  const [newTagInput, setNewTagInput] = useState("");
+  const [tagBusy, setTagBusy] = useState(false);
   const [sizeConfig, setSizeConfig] = useState<PlayerSizeConfig>({
     width: 960,
     height: 540,
@@ -76,6 +87,7 @@ export const PlayerApp: React.FC = () => {
 
   const loadPayload = useCallback(async (next: PlayVideoPayload) => {
     setPayload(next);
+    setVideoTagIds(next.video.tags ?? []);
     setErrorMsg(null);
 
     if (next.needsTranscode) {
@@ -97,7 +109,25 @@ export const PlayerApp: React.FC = () => {
     }
   }, []);
 
+  const sortedTags = useMemo(
+    () =>
+      [...allTags].sort((a, b) =>
+        a.name.localeCompare(b.name, "ja", { numeric: true, sensitivity: "base" })
+      ),
+    [allTags]
+  );
+
+  const loadTags = useCallback(async () => {
+    try {
+      const list = await invoke<TagItem[]>("list_tags");
+      setAllTags(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
+    loadTags();
     invoke<PlayerSizeConfig>("get_player_size").then(setSizeConfig);
     invoke<PlayVideoPayload | null>("get_current_playback").then((p) => {
       if (p) loadPayload(p);
@@ -111,11 +141,73 @@ export const PlayerApp: React.FC = () => {
       setSizeConfig(event.payload);
     });
 
+    const unlistenTags = listen("tags-updated", () => {
+      loadTags();
+    });
+
     return () => {
       unlistenPlay.then((f) => f());
       unlistenSize.then((f) => f());
+      unlistenTags.then((f) => f());
     };
-  }, [loadPayload]);
+  }, [loadPayload, loadTags]);
+
+  const handleToggleTag = async (tagId: number) => {
+    if (!payload || tagBusy) return;
+    setTagBusy(true);
+    const has = videoTagIds.includes(tagId);
+    try {
+      if (has) {
+        await invoke("remove_tags", {
+          videoIds: [payload.video.id],
+          tagIds: [tagId],
+        });
+        setVideoTagIds((prev) => prev.filter((id) => id !== tagId));
+      } else {
+        await invoke("assign_tags", {
+          videoIds: [payload.video.id],
+          tagIds: [tagId],
+        });
+        setVideoTagIds((prev) => (prev.includes(tagId) ? prev : [...prev, tagId]));
+      }
+      await loadTags();
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const handleQuickAddTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newTagInput.trim();
+    if (!name || !payload || tagBusy) return;
+    setTagBusy(true);
+    try {
+      const existing = allTags.find(
+        (t) => t.name.toLowerCase() === name.toLowerCase()
+      );
+      if (existing) {
+        if (!videoTagIds.includes(existing.id)) {
+          await invoke("assign_tags", {
+            videoIds: [payload.video.id],
+            tagIds: [existing.id],
+          });
+          setVideoTagIds((prev) => [...prev, existing.id]);
+        }
+      } else {
+        const color = TAG_COLORS[allTags.length % TAG_COLORS.length];
+        const created = await invoke<TagItem>("create_tag", { name, color });
+        await invoke("assign_tags", {
+          videoIds: [payload.video.id],
+          tagIds: [created.id],
+        });
+        setVideoTagIds((prev) => [...prev, created.id]);
+      }
+      setNewTagInput("");
+      await loadTags();
+    } finally {
+      setTagBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (videoRef.current) {
@@ -208,6 +300,37 @@ export const PlayerApp: React.FC = () => {
     },
     [seekBy]
   );
+
+  // マウスドラッグでリサイズしたサイズを自動記憶（次回起動時や動画切替時も維持）
+  const alwaysOnTopRef = useRef(sizeConfig.alwaysOnTop);
+  useEffect(() => {
+    alwaysOnTopRef.current = sizeConfig.alwaysOnTop;
+  }, [sizeConfig.alwaysOnTop]);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const onResize = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const w = Math.round(window.innerWidth);
+        const h = Math.round(window.innerHeight);
+        if (w >= 360 && h >= 240) {
+          const next: PlayerSizeConfig = {
+            width: w,
+            height: h,
+            alwaysOnTop: alwaysOnTopRef.current,
+          };
+          setSizeConfig(next);
+          invoke("save_player_size_only", { config: next }).catch(() => {});
+        }
+      }, 350);
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
 
   const handleSizePresetChange = async (value: string) => {
     const [w, h] = value.split("x").map(Number);
@@ -341,6 +464,13 @@ export const PlayerApp: React.FC = () => {
               {p.width}×{p.height}
             </option>
           ))}
+          {!PLAYER_SIZE_PRESETS.some(
+            (p) => p.width === sizeConfig.width && p.height === sizeConfig.height
+          ) && (
+            <option value={`${sizeConfig.width}x${sizeConfig.height}`}>
+              {sizeConfig.width}×{sizeConfig.height}
+            </option>
+          )}
         </select>
 
         <select
@@ -357,6 +487,21 @@ export const PlayerApp: React.FC = () => {
           <option value="1.5">1.5x</option>
           <option value="2">2.0x</option>
         </select>
+
+        <button
+          className="btn-icon"
+          title={showTagBar ? "タグバーを隠す" : "タグバーを表示"}
+          onClick={() => {
+            setShowTagBar((v) => {
+              const next = !v;
+              localStorage.setItem("mv_player_show_tags", next ? "1" : "0");
+              return next;
+            });
+          }}
+          style={{ color: showTagBar ? "#60a5fa" : undefined }}
+        >
+          <Tag size={14} />
+        </button>
 
         <button
           className="btn-icon"
@@ -554,6 +699,46 @@ export const PlayerApp: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* 下部 タグバー（1クリックで即付与・解除） */}
+      {showTagBar && payload && (
+        <div className="player-tag-bar">
+          <form onSubmit={handleQuickAddTag} style={{ display: "inline-flex" }}>
+            <input
+              className="input player-tag-input"
+              placeholder="+ タグ追加 (Enter)"
+              value={newTagInput}
+              onChange={(e) => setNewTagInput(e.target.value)}
+              disabled={tagBusy}
+            />
+          </form>
+          {sortedTags.map((tag) => {
+            const active = videoTagIds.includes(tag.id);
+            return (
+              <button
+                key={tag.id}
+                type="button"
+                className={`sidebar-tag-chip ${active ? "active" : ""}`}
+                style={
+                  active
+                    ? { borderColor: tag.color, background: `${tag.color}33` }
+                    : undefined
+                }
+                onClick={() => handleToggleTag(tag.id)}
+                disabled={tagBusy}
+                title={active ? "クリックで解除" : "クリックで付与"}
+              >
+                <span
+                  className="tag-dot"
+                  style={{ background: tag.color, width: 7, height: 7 }}
+                />
+                <span>{tag.name}</span>
+                {active && <Check size={11} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

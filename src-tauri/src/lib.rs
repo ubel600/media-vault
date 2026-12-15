@@ -181,41 +181,59 @@ fn list_tags(state: State<'_, AppState>) -> Result<Vec<TagItem>, String> {
 }
 
 #[tauri::command]
-fn create_tag(state: State<'_, AppState>, name: String, color: String) -> Result<TagItem, String> {
-    state.db.create_tag(&name, &color)
+fn create_tag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    color: String,
+) -> Result<TagItem, String> {
+    let tag = state.db.create_tag(&name, &color)?;
+    let _ = app.emit("tags-updated", ());
+    Ok(tag)
 }
 
 #[tauri::command]
 fn update_tag(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     name: String,
     color: String,
 ) -> Result<(), String> {
-    state.db.update_tag(id, &name, &color)
+    state.db.update_tag(id, &name, &color)?;
+    let _ = app.emit("tags-updated", ());
+    Ok(())
 }
 
 #[tauri::command]
-fn delete_tag(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    state.db.delete_tag(id)
+fn delete_tag(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    state.db.delete_tag(id)?;
+    let _ = app.emit("tags-updated", ());
+    Ok(())
 }
 
 #[tauri::command]
 fn assign_tags(
+    app: AppHandle,
     state: State<'_, AppState>,
     video_ids: Vec<i64>,
     tag_ids: Vec<i64>,
 ) -> Result<(), String> {
-    state.db.assign_tags_to_videos(&video_ids, &tag_ids)
+    state.db.assign_tags_to_videos(&video_ids, &tag_ids)?;
+    let _ = app.emit("tags-updated", ());
+    Ok(())
 }
 
 #[tauri::command]
 fn remove_tags(
+    app: AppHandle,
     state: State<'_, AppState>,
     video_ids: Vec<i64>,
     tag_ids: Vec<i64>,
 ) -> Result<(), String> {
-    state.db.remove_tags_from_videos(&video_ids, &tag_ids)
+    state.db.remove_tags_from_videos(&video_ids, &tag_ids)?;
+    let _ = app.emit("tags-updated", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -315,16 +333,30 @@ async fn set_player_size(
     state.db.save_player_size(&clamped)?;
 
     if let Some(win) = app.get_webview_window("player") {
-        // 固定サイズウィンドウとしてリサイズを適用
-        let _ = win.set_resizable(true);
         let _ = win.set_size(Size::Logical(LogicalSize {
             width: clamped.width as f64,
             height: clamped.height as f64,
         }));
-        let _ = win.set_resizable(false);
         let _ = win.set_always_on_top(clamped.always_on_top);
     }
 
+    let _ = app.emit("player-size-changed", &clamped);
+    Ok(())
+}
+
+/// マウスドラッグでのリサイズ結果をDBに保存（ウィンドウの再リサイズは行わない）
+#[tauri::command]
+fn save_player_size_only(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: PlayerSizeConfig,
+) -> Result<(), String> {
+    let clamped = PlayerSizeConfig {
+        width: config.width.clamp(360, 2560),
+        height: config.height.clamp(240, 1440),
+        always_on_top: config.always_on_top,
+    };
+    state.db.save_player_size(&clamped)?;
     let _ = app.emit("player-size-changed", &clamped);
     Ok(())
 }
@@ -388,8 +420,9 @@ async fn open_player_window(
         let win = WebviewWindowBuilder::new(&app, "player", WebviewUrl::App("player.html".into()))
             .title(&title)
             .inner_size(size_cfg.width as f64, size_cfg.height as f64)
-            .resizable(false)
-            .maximizable(false)
+            .min_inner_size(360.0, 240.0)
+            .resizable(true)
+            .maximizable(true)
             .always_on_top(size_cfg.always_on_top)
             .center()
             .build()
@@ -838,6 +871,7 @@ pub fn run() {
             delete_videos,
             get_player_size,
             set_player_size,
+            save_player_size_only,
             open_player_window,
             get_inline_playback_url,
             get_current_playback,

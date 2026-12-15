@@ -62,7 +62,7 @@ export const App: React.FC = () => {
 
   // フィルタ & ソート
   const [search, setSearch] = useState("");
-  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [tagMode, setTagMode] = useState<"and" | "or">("and");
   const [tagSort, setTagSort] = useState<"name" | "count">(() => {
@@ -271,13 +271,13 @@ export const App: React.FC = () => {
         tagIds: selectedTagIds.length > 0 ? selectedTagIds : undefined,
         tagMode,
         untaggedOnly,
-        folderPath: selectedFolder || undefined,
+        folderPaths: selectedFolders.length > 0 ? selectedFolders : undefined,
         sortBy,
         sortDir,
       },
     });
     setVideos(list);
-  }, [search, selectedTagIds, tagMode, untaggedOnly, selectedFolder, sortBy, sortDir]);
+  }, [search, selectedTagIds, tagMode, untaggedOnly, selectedFolders, sortBy, sortDir]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([loadMetadata(), loadVideos()]);
@@ -351,11 +351,16 @@ export const App: React.FC = () => {
       );
     });
 
+    const unlistenTags = listen("tags-updated", () => {
+      refreshAll();
+    });
+
     return () => {
       unlistenScan.then((f) => f());
       unlistenSize.then((f) => f());
       unlistenThumb.then((f) => f());
       unlistenPlayCount.then((f) => f());
+      unlistenTags.then((f) => f());
     };
   }, [refreshAll]);
 
@@ -381,7 +386,7 @@ export const App: React.FC = () => {
 
   const handleScanAll = async () => {
     const started = await invoke<boolean>("scan_all_folders", {
-      priorityFolder: selectedFolder,
+      priorityFolder: selectedFolders[0] ?? null,
     });
     if (started) setScanning(true);
   };
@@ -397,8 +402,22 @@ export const App: React.FC = () => {
 
   const handleRemoveFolder = async (folderId: number, folderPath: string) => {
     await invoke("remove_folder", { folderId, removeVideos: true });
-    if (selectedFolder === folderPath) setSelectedFolder(null);
+    setSelectedFolders((prev) => prev.filter((p) => p !== folderPath));
     await refreshAll();
+  };
+
+  const handleSelectFolder = (folderPath: string, e: React.MouseEvent) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      setSelectedFolders((prev) =>
+        prev.includes(folderPath)
+          ? prev.filter((p) => p !== folderPath)
+          : [...prev, folderPath]
+      );
+    } else {
+      setSelectedFolders((prev) =>
+        prev.length === 1 && prev[0] === folderPath ? [] : [folderPath]
+      );
+    }
   };
 
   const handleToggleFilterTag = (tagId: number) => {
@@ -535,8 +554,8 @@ export const App: React.FC = () => {
             </div>
             <div className="sidebar-folders-list">
               <div
-                className={`nav-item ${selectedFolder === null ? "active" : ""}`}
-                onClick={() => setSelectedFolder(null)}
+                className={`nav-item ${selectedFolders.length === 0 ? "active" : ""}`}
+                onClick={() => setSelectedFolders([])}
               >
                 <Layers size={14} />
                 <span className="nav-item-label">すべての動画</span>
@@ -544,12 +563,13 @@ export const App: React.FC = () => {
               </div>
               {sortedFolders.map((folder) => {
                 const name = folder.path.split(/[\\/]/).filter(Boolean).pop() || folder.path;
+                const isSelected = selectedFolders.includes(folder.path);
                 return (
                   <div
                     key={folder.id}
-                    className={`nav-item ${selectedFolder === folder.path ? "active" : ""}`}
-                    onClick={() => setSelectedFolder(folder.path)}
-                    title={folder.path}
+                    className={`nav-item ${isSelected ? "active" : ""}`}
+                    onClick={(e) => handleSelectFolder(folder.path, e)}
+                    title={`${folder.path}\n（Shift+クリックで複数選択）`}
                   >
                     <FolderOpen size={14} />
                     <span className="nav-item-label">{name}</span>
@@ -611,29 +631,41 @@ export const App: React.FC = () => {
             </div>
 
             <div className="sidebar-tags-list">
-              <div
-                className={`nav-item ${untaggedOnly ? "active" : ""}`}
+              <button
+                type="button"
+                className={`sidebar-tag-chip ${untaggedOnly ? "active" : ""}`}
                 onClick={() => {
                   setSelectedTagIds([]);
                   setUntaggedOnly((v) => !v);
                 }}
               >
-                <Tag size={13} />
-                <span className="nav-item-label">タグ未設定のみ</span>
-              </div>
+                <Tag size={11} />
+                <span>未設定</span>
+              </button>
 
               {sortedTags.map((tag) => {
                 const active = selectedTagIds.includes(tag.id);
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={tag.id}
-                    className={`nav-item ${active ? "active" : ""}`}
+                    className={`sidebar-tag-chip ${active ? "active" : ""}`}
+                    style={
+                      active
+                        ? { borderColor: tag.color, background: `${tag.color}33` }
+                        : undefined
+                    }
                     onClick={() => handleToggleFilterTag(tag.id)}
+                    title={`${tag.name} (${tag.count}件)`}
                   >
-                    <span className="tag-dot" style={{ background: tag.color }} />
-                    <span className="nav-item-label">{tag.name}</span>
-                    <span className="nav-count">{tag.count}</span>
-                  </div>
+                    <span
+                      className="tag-dot"
+                      style={{ background: tag.color, width: 7, height: 7 }}
+                    />
+                    <span>
+                      {tag.name}({tag.count})
+                    </span>
+                  </button>
                 );
               })}
             </div>

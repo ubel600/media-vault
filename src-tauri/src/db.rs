@@ -730,6 +730,7 @@ impl Database {
         let is_or_mode = query.tag_mode.as_deref() == Some("or");
         let untagged_only = query.untagged_only.unwrap_or(false);
         let folder_filter = query.folder_path.as_deref().filter(|s| !s.is_empty());
+        let folders_filter = query.folder_paths.as_ref().filter(|v| !v.is_empty());
 
         let mut result = Vec::new();
         for r in rows {
@@ -738,7 +739,11 @@ impl Database {
                 item.tags = tags;
             }
 
-            if let Some(fp) = folder_filter {
+            if let Some(fps) = folders_filter {
+                if !fps.iter().any(|fp| fp == &item.folder_path) {
+                    continue;
+                }
+            } else if let Some(fp) = folder_filter {
                 if item.folder_path != fp {
                     continue;
                 }

@@ -94,6 +94,7 @@ pub struct VideoQuery {
     pub tag_mode: Option<String>, // "and" | "or"
     pub untagged_only: Option<bool>,
     pub folder_path: Option<String>,
+    pub folder_paths: Option<Vec<String>>,
     pub sort_by: Option<String>,  // "mtime" | "name" | "size" | "duration" | "resolution" | "created"
     pub sort_dir: Option<String>, // "asc" | "desc"
 }
