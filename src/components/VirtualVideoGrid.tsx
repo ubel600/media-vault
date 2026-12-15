@@ -199,7 +199,7 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                     {SCENE_SLOTS.map((slot) => (
                       <img
                         key={slot}
-                        src={multiThumbUrl(video.id, slot)}
+                        src={multiThumbUrl(video.id, slot, thumbVersions[video.id])}
                         alt={`${video.filename} #${slot + 1}`}
                         loading="lazy"
                         decoding="async"

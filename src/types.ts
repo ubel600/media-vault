@@ -170,8 +170,10 @@ export function thumbUrl(id: number, version?: number): string {
     : `http://thumb.localhost/${id}.jpg`;
 }
 
-export function multiThumbUrl(id: number, slot: number): string {
-  return `http://thumb.localhost/multi/${id}/${slot}.jpg`;
+export function multiThumbUrl(id: number, slot: number, version?: number): string {
+  return version
+    ? `http://thumb.localhost/multi/${id}/${slot}.jpg?v=${version}`
+    : `http://thumb.localhost/multi/${id}/${slot}.jpg`;
 }
 
 export function formatBytes(bytes: number): string {

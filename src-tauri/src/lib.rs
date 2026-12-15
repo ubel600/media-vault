@@ -20,8 +20,8 @@ use tauri::{
 use crate::db::Database;
 use crate::duplicates::find_duplicate_groups;
 use crate::media::{
-    check_ffmpeg_available, generate_thumbnail_at, generate_thumbnail_from_image,
-    is_web_native_video, prepare_playable_mp4,
+    check_ffmpeg_available, generate_scene_thumbnail, generate_thumbnail, generate_thumbnail_at,
+    generate_thumbnail_from_image, is_web_native_video, prepare_playable_mp4, probe_video,
 };
 use crate::models::{
     AppStats, CacheCleanupResult, CacheStats, DuplicateGroup, DuplicateSearchOptions, FolderItem,
@@ -559,6 +559,74 @@ async fn set_thumbnail_from_image(
 }
 
 #[tauri::command]
+async fn refresh_video_thumbnails(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_ids: Vec<i64>,
+) -> Result<usize, String> {
+    if video_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let app_clone = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut updated = 0usize;
+        for id in video_ids {
+            let path_str = match db.get_video_path(id) {
+                Ok(Some(p)) => p,
+                _ => continue,
+            };
+            let p = Path::new(&path_str);
+            if !p.exists() {
+                continue;
+            }
+
+            // メタデータを再取得して正しい長さ・解像度を反映
+            let probe = probe_video(p);
+
+            // 1枚サムネイルを再生成
+            let thumb_path = thumb_dir.join(format!("{id}.jpg"));
+            let _ = std::fs::remove_file(&thumb_path);
+            let ok = generate_thumbnail(p, &thumb_path, probe.duration_ms);
+            let thumb_state = if ok {
+                if let Ok(Some(hs)) = db.get_video_content_hash(id) {
+                    let _ = std::fs::copy(&thumb_path, thumb_dir.join(format!("h_{hs}.jpg")));
+                }
+                1
+            } else {
+                2
+            };
+
+            // 5枚サムネイルも削除して最新ロジックで再生成
+            for slot in 0..5u8 {
+                let multi_path = thumb_dir.join(format!("m_{id}_{slot}.jpg"));
+                let _ = std::fs::remove_file(&multi_path);
+                let _ = generate_scene_thumbnail(p, &multi_path, probe.duration_ms, slot);
+            }
+
+            let _ = db.update_video_basic_analysis(
+                id,
+                probe.duration_ms,
+                probe.width,
+                probe.height,
+                &probe.codec,
+                probe.bitrate,
+                thumb_state,
+            );
+
+            let _ = app_clone.emit("thumbnail-updated", id);
+            updated += 1;
+        }
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| format!("サムネイル再生成エラー: {e}"))?
+}
+
+#[tauri::command]
 fn reset_play_count(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -881,6 +949,7 @@ pub fn run() {
             transcode_video_for_playback,
             set_thumbnail_from_time,
             set_thumbnail_from_image,
+            refresh_video_thumbnails,
             reset_play_count,
             get_app_version,
             get_update_config,

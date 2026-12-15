@@ -293,7 +293,7 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64
         "-sn",
         "-dn",
         "-vf",
-        "scale=320:-2:flags=fast_bilinear",
+        "scale=320:180:force_original_aspect_ratio=decrease:flags=fast_bilinear",
         "-q:v",
         "4",
     ])
@@ -317,7 +317,7 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64
             "-sn",
             "-dn",
             "-vf",
-            "scale=320:-2:flags=fast_bilinear",
+            "scale=320:180:force_original_aspect_ratio=decrease:flags=fast_bilinear",
             "-q:v",
             "4",
         ])
@@ -371,7 +371,7 @@ pub fn generate_scene_thumbnail(
         "-sn",
         "-dn",
         "-vf",
-        "scale=240:-2:flags=fast_bilinear",
+        "scale=240:135:force_original_aspect_ratio=decrease:flags=fast_bilinear",
         "-q:v",
         "5",
     ])
@@ -397,7 +397,7 @@ pub fn generate_scene_thumbnail(
             "-sn",
             "-dn",
             "-vf",
-            "scale=240:-2:flags=fast_bilinear",
+            "scale=240:135:force_original_aspect_ratio=decrease:flags=fast_bilinear",
             "-q:v",
             "5",
         ])

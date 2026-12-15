@@ -501,6 +501,12 @@ export const App: React.FC = () => {
     await refreshAll();
   };
 
+  const handleRefreshThumbnails = async (videoIds: number[]) => {
+    if (videoIds.length === 0) return;
+    await invoke("refresh_video_thumbnails", { videoIds });
+    await refreshAll();
+  };
+
   const handleUpdatePlayerSize = async (next: PlayerSizeConfig) => {
     setPlayerSize(next);
     await invoke("set_player_size", { config: next });
@@ -1018,6 +1024,13 @@ export const App: React.FC = () => {
               <Tag size={12} /> タグを付与 / 解除
             </button>
             <button
+              className="btn btn-sm"
+              onClick={() => handleRefreshThumbnails(Array.from(selectedVideoIds))}
+              title="選択中動画の1枚・5枚サムネイルと動画情報を最新化"
+            >
+              <RefreshCw size={12} /> サムネ再生成
+            </button>
+            <button
               className="btn btn-sm btn-danger"
               onClick={handleDeleteSelected}
             >
@@ -1183,6 +1196,19 @@ export const App: React.FC = () => {
             }}
           >
             <ImageIcon size={14} /> サムネイルを差し替え...
+          </div>
+          <div
+            className="context-item"
+            onClick={() => {
+              const ids =
+                selectedVideoIds.size > 0
+                  ? Array.from(selectedVideoIds)
+                  : [contextMenu.video.id];
+              setContextMenu(null);
+              handleRefreshThumbnails(ids);
+            }}
+          >
+            <RefreshCw size={14} /> サムネイルを再生成（1枚・5枚）
           </div>
           {contextMenu.video.playCount > 0 && (
             <div
