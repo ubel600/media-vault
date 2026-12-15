@@ -59,6 +59,7 @@ export const App: React.FC = () => {
   const [tags, setTags] = useState<TagItem[]>([]);
   const [folders, setFolders] = useState<FolderItem[]>([]);
   const [stats, setStats] = useState<AppStats | null>(null);
+  const [initialized, setInitialized] = useState(false);
 
   // フィルタ & ソート
   const [search, setSearch] = useState("");
@@ -283,8 +284,12 @@ export const App: React.FC = () => {
     await Promise.all([loadMetadata(), loadVideos()]);
   }, [loadMetadata, loadVideos]);
 
+  const isFirstQueryRef = useRef(true);
+
   useEffect(() => {
-    loadMetadata();
+    Promise.all([loadMetadata(), loadVideos()]).finally(() => {
+      setInitialized(true);
+    });
     invoke<PlayerSizeConfig>("get_player_size").then(setPlayerSize);
     invoke<boolean>("is_scanning").then(setScanning);
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
@@ -298,9 +303,13 @@ export const App: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [loadMetadata]);
+  }, []);
 
   useEffect(() => {
+    if (isFirstQueryRef.current) {
+      isFirstQueryRef.current = false;
+      return;
+    }
     const timer = setTimeout(() => {
       loadVideos();
     }, 60);
@@ -1029,7 +1038,9 @@ export const App: React.FC = () => {
         )}
 
         {/* 動画一覧（仮想スクロール） */}
-        {videos.length === 0 ? (
+        {!initialized ? (
+          <div className="empty-state" />
+        ) : videos.length === 0 ? (
           <div className="empty-state">
             <Film size={44} color="#475569" />
             <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)" }}>

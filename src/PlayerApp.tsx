@@ -286,14 +286,16 @@ export const PlayerApp: React.FC = () => {
       e.preventDefault();
       const video = videoRef.current;
       const rect = e.currentTarget.getBoundingClientRect();
-      const isUpperHalf = e.clientY - rect.top < rect.height / 2;
+      const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
       const dir = e.deltaY > 0 ? 1 : -1;
 
       if (e.shiftKey) {
         seekBy(dir * 1);
-      } else if (isUpperHalf && video && Number.isFinite(video.duration) && video.duration > 0) {
+      } else if (relRatio < 1 / 3 && video && Number.isFinite(video.duration) && video.duration > 0) {
         const step = Math.max(1, Math.round(video.duration * 0.05));
         seekBy(dir * step, dir > 0 ? "+5%" : "-5%");
+      } else if (relRatio < 2 / 3) {
+        seekBy(dir * 30);
       } else {
         seekBy(dir * 10);
       }
