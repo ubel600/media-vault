@@ -64,12 +64,29 @@ body,
 
 .sidebar {
   width: 268px;
-  min-width: 268px;
+  min-width: 180px;
+  max-width: 480px;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  flex-shrink: 0;
+}
+
+.panel-resizer {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 10;
+  transition: background 0.12s;
+}
+
+.panel-resizer:hover,
+.panel-resizer.dragging {
+  background: rgba(59, 130, 246, 0.55);
 }
 
 .sidebar-brand {
@@ -105,17 +122,46 @@ body,
 
 .sidebar-scroll {
   flex: 1;
-  overflow-y: auto;
+  min-height: 0;
+  overflow: hidden;
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .sidebar-section {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.sidebar-folders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.sidebar-tags-section {
+  flex: 1;
+  min-height: 100px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.sidebar-tags-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
 }
 
 .section-header {
@@ -775,12 +821,14 @@ body,
 /* 右側 クイックタグ付与パネル */
 .quick-tag-panel {
   width: 260px;
-  min-width: 260px;
+  min-width: 180px;
+  max-width: 480px;
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .quick-tag-header {

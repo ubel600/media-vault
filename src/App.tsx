@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileUp,
   Film,
   FolderOpen,
   FolderPlus,
@@ -17,6 +18,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Settings,
   SlidersHorizontal,
   Tag,
   Trash2,
@@ -24,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   AppStats,
+  CardDisplayOptions,
   FolderItem,
   PLAYER_SIZE_PRESETS,
   PlayerSizeConfig,
@@ -40,15 +43,15 @@ import { DuplicateModal } from "./components/DuplicateModal";
 import { ThumbnailModal } from "./components/ThumbnailModal";
 import { QuickTagPanel } from "./components/QuickTagPanel";
 import { UpdateModal } from "./components/UpdateModal";
+import { SceneExplorerImportModal } from "./components/SceneExplorerImportModal";
+import { MaintenanceModal } from "./components/MaintenanceModal";
 
 type SortBy = "mtime" | "name" | "size" | "duration" | "resolution" | "play_count" | "last_played" | "created";
 
 const THUMB_SIZE_LEVELS = [
-  { label: "極小", width: 150 },
-  { label: "小", width: 190 },
-  { label: "中", width: 230 },
-  { label: "大", width: 280 },
-  { label: "特大", width: 340 },
+  { label: "小", width: 110 },
+  { label: "中", width: 190 },
+  { label: "大", width: 300 },
 ] as const;
 
 export const App: React.FC = () => {
@@ -66,12 +69,37 @@ export const App: React.FC = () => {
   const [sortBy, setSortBy] = useState<SortBy>("mtime");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [thumbLevel, setThumbLevel] = useState<number>(() => {
-    const saved = Number(localStorage.getItem("mv_thumb_level"));
+    const saved = Number(localStorage.getItem("mv_thumb_level_v2"));
     return Number.isInteger(saved) && saved >= 0 && saved < THUMB_SIZE_LEVELS.length
       ? saved
-      : 2;
+      : 1;
   });
   const cardWidth = THUMB_SIZE_LEVELS[thumbLevel].width;
+
+  const [displayOptions, setDisplayOptions] = useState<CardDisplayOptions>(() => {
+    try {
+      const raw = localStorage.getItem("mv_card_display");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          showFilename: parsed.showFilename ?? true,
+          showMeta: parsed.showMeta ?? true,
+          showTags: parsed.showTags ?? true,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { showFilename: true, showMeta: true, showTags: true };
+  });
+
+  const toggleDisplayOption = (key: keyof CardDisplayOptions) => {
+    setDisplayOptions((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      localStorage.setItem("mv_card_display", JSON.stringify(next));
+      return next;
+    });
+  };
 
   // 選択状態
   const [selectedVideoIds, setSelectedVideoIds] = useState<Set<number>>(new Set());
@@ -84,6 +112,8 @@ export const App: React.FC = () => {
   const [thumbModalVideo, setThumbModalVideo] = useState<VideoItem | null>(null);
   const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<FolderItem | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [showSceneExplorerModal, setShowSceneExplorerModal] = useState(false);
+  const [showMaintenanceModal, setShowMaintenanceModal] = useState(false);
   const [appVersion, setAppVersion] = useState("1.0.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [thumbVersions, setThumbVersions] = useState<Record<number, number>>({});
@@ -91,6 +121,55 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem("mv_show_quick_tag");
     return saved === null ? true : saved === "1";
   });
+
+  // 左右パネルの幅（ドラッグで変更・永続化）
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    const n = Number(localStorage.getItem("mv_left_width"));
+    return Number.isFinite(n) && n >= 180 && n <= 480 ? n : 268;
+  });
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    const n = Number(localStorage.getItem("mv_right_width"));
+    return Number.isFinite(n) && n >= 180 && n <= 480 ? n : 260;
+  });
+  const [draggingSide, setDraggingSide] = useState<"left" | "right" | null>(null);
+
+  const startResize = (side: "left" | "right", e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const initial = side === "left" ? leftWidth : rightWidth;
+    setDraggingSide(side);
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const next = Math.max(
+        180,
+        Math.min(480, side === "left" ? initial + dx : initial - dx)
+      );
+      if (side === "left") {
+        setLeftWidth(next);
+      } else {
+        setRightWidth(next);
+      }
+    };
+
+    const onUp = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const next = Math.max(
+        180,
+        Math.min(480, side === "left" ? initial + dx : initial - dx)
+      );
+      localStorage.setItem(
+        side === "left" ? "mv_left_width" : "mv_right_width",
+        String(next)
+      );
+      setDraggingSide(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -247,6 +326,10 @@ export const App: React.FC = () => {
     if (started) setScanning(true);
   };
 
+  const handleCancelScan = async () => {
+    await invoke<boolean>("cancel_scan");
+  };
+
   const handleRemoveFolder = async (folderId: number, folderPath: string) => {
     await invoke("remove_folder", { folderId, removeVideos: true });
     if (selectedFolder === folderPath) setSelectedFolder(null);
@@ -316,7 +399,7 @@ export const App: React.FC = () => {
   return (
     <div className="app-shell">
       {/* 左サイドバー */}
-      <aside className="sidebar">
+      <aside className="sidebar" style={{ width: leftWidth }}>
         <div className="sidebar-brand">
           <div className="brand-icon">
             <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
@@ -334,14 +417,25 @@ export const App: React.FC = () => {
               <FolderPlus size={14} /> フォルダを追加
             </button>
             <div style={{ display: "flex", gap: 6 }}>
-              <button
-                className="btn"
-                style={{ flex: 1 }}
-                onClick={handleScanAll}
-                disabled={scanning || folders.length === 0}
-              >
-                <RefreshCw size={13} /> {scanning ? "スキャン中" : "再スキャン"}
-              </button>
+              {scanning ? (
+                <button
+                  className="btn btn-danger"
+                  style={{ flex: 1 }}
+                  onClick={handleCancelScan}
+                  title="スキャンを安全に中断します（次回再スキャンで続きから再開）"
+                >
+                  <X size={13} /> スキャン中断
+                </button>
+              ) : (
+                <button
+                  className="btn"
+                  style={{ flex: 1 }}
+                  onClick={handleScanAll}
+                  disabled={folders.length === 0}
+                >
+                  <RefreshCw size={13} /> 再スキャン
+                </button>
+              )}
               <button
                 className="btn"
                 style={{ flex: 1 }}
@@ -358,43 +452,45 @@ export const App: React.FC = () => {
             <div className="section-header">
               <span>フォルダ</span>
             </div>
-            <div
-              className={`nav-item ${selectedFolder === null ? "active" : ""}`}
-              onClick={() => setSelectedFolder(null)}
-            >
-              <Layers size={14} />
-              <span className="nav-item-label">すべての動画</span>
-              <span className="nav-count">{stats?.totalVideos ?? 0}</span>
-            </div>
-            {folders.map((folder) => {
-              const name = folder.path.split(/[\\/]/).filter(Boolean).pop() || folder.path;
-              return (
-                <div
-                  key={folder.id}
-                  className={`nav-item ${selectedFolder === folder.path ? "active" : ""}`}
-                  onClick={() => setSelectedFolder(folder.path)}
-                  title={folder.path}
-                >
-                  <FolderOpen size={14} />
-                  <span className="nav-item-label">{name}</span>
-                  <span className="nav-count">{folder.videoCount}</span>
-                  <button
-                    className="btn-icon"
-                    title="監視フォルダから外す（実ファイルは消えません）"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setConfirmRemoveFolder(folder);
-                    }}
+            <div className="sidebar-folders-list">
+              <div
+                className={`nav-item ${selectedFolder === null ? "active" : ""}`}
+                onClick={() => setSelectedFolder(null)}
+              >
+                <Layers size={14} />
+                <span className="nav-item-label">すべての動画</span>
+                <span className="nav-count">{stats?.totalVideos ?? 0}</span>
+              </div>
+              {folders.map((folder) => {
+                const name = folder.path.split(/[\\/]/).filter(Boolean).pop() || folder.path;
+                return (
+                  <div
+                    key={folder.id}
+                    className={`nav-item ${selectedFolder === folder.path ? "active" : ""}`}
+                    onClick={() => setSelectedFolder(folder.path)}
+                    title={folder.path}
                   >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
+                    <FolderOpen size={14} />
+                    <span className="nav-item-label">{name}</span>
+                    <span className="nav-count">{folder.videoCount}</span>
+                    <button
+                      className="btn-icon"
+                      title="監視フォルダから外す（実ファイルは消えません）"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmRemoveFolder(folder);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          {/* タグ一覧 */}
-          <div className="sidebar-section">
+          {/* タグ一覧（ここだけ独立スクロール） */}
+          <div className="sidebar-tags-section">
             <div className="section-header">
               <span>タグ ({tags.length})</span>
               <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
@@ -421,31 +517,33 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            <div
-              className={`nav-item ${untaggedOnly ? "active" : ""}`}
-              onClick={() => {
-                setSelectedTagIds([]);
-                setUntaggedOnly((v) => !v);
-              }}
-            >
-              <Tag size={13} />
-              <span className="nav-item-label">タグ未設定のみ</span>
-            </div>
+            <div className="sidebar-tags-list">
+              <div
+                className={`nav-item ${untaggedOnly ? "active" : ""}`}
+                onClick={() => {
+                  setSelectedTagIds([]);
+                  setUntaggedOnly((v) => !v);
+                }}
+              >
+                <Tag size={13} />
+                <span className="nav-item-label">タグ未設定のみ</span>
+              </div>
 
-            {tags.map((tag) => {
-              const active = selectedTagIds.includes(tag.id);
-              return (
-                <div
-                  key={tag.id}
-                  className={`nav-item ${active ? "active" : ""}`}
-                  onClick={() => handleToggleFilterTag(tag.id)}
-                >
-                  <span className="tag-dot" style={{ background: tag.color }} />
-                  <span className="nav-item-label">{tag.name}</span>
-                  <span className="nav-count">{tag.count}</span>
-                </div>
-              );
-            })}
+              {tags.map((tag) => {
+                const active = selectedTagIds.includes(tag.id);
+                return (
+                  <div
+                    key={tag.id}
+                    className={`nav-item ${active ? "active" : ""}`}
+                    onClick={() => handleToggleFilterTag(tag.id)}
+                  >
+                    <span className="tag-dot" style={{ background: tag.color }} />
+                    <span className="nav-item-label">{tag.name}</span>
+                    <span className="nav-count">{tag.count}</span>
+                  </div>
+                );
+              })}
+            </div>
 
             {(selectedTagIds.length > 0 || untaggedOnly) && (
               <button
@@ -514,20 +612,49 @@ export const App: React.FC = () => {
             </label>
           </div>
 
-          {/* オンラインアップデート */}
-          <div className="sidebar-section" style={{ marginTop: "auto", paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+          {/* オンラインアップデート・外部取込 */}
+          <div className="sidebar-section" style={{ paddingTop: 8, borderTop: "1px solid var(--border)" }}>
             <button
-              className={`btn ${updateInfo?.updateAvailable ? "btn-primary" : ""}`}
-              onClick={() => setShowUpdateModal(true)}
+              className="btn"
+              onClick={() => setShowSceneExplorerModal(true)}
+              title="SceneExplorer の db.sqlite3 / .scexd からタグと再生回数をインポート"
             >
-              <Download size={13} />
-              {updateInfo?.updateAvailable
-                ? `更新あり (${updateInfo.latestVersion})`
-                : `アップデート確認 (v${appVersion})`}
+              <FileUp size={13} /> SceneExplorer 取込
             </button>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className={`btn ${updateInfo?.updateAvailable ? "btn-primary" : ""}`}
+                style={{ flex: 1 }}
+                onClick={() => setShowUpdateModal(true)}
+              >
+                <Download size={13} />
+                {updateInfo?.updateAvailable
+                  ? `更新あり (${updateInfo.latestVersion})`
+                  : `アップデート (v${appVersion})`}
+              </button>
+              <button
+                className="btn"
+                style={{ padding: "6px 8px" }}
+                onClick={() => setShowMaintenanceModal(true)}
+                title="キャッシュ・メンテナンス（孤立キャッシュ削除）"
+              >
+                <Settings size={14} />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
+
+      {/* 左パネル リサイズハンドル */}
+      <div
+        className={`panel-resizer ${draggingSide === "left" ? "dragging" : ""}`}
+        onMouseDown={(e) => startResize("left", e)}
+        onDoubleClick={() => {
+          setLeftWidth(268);
+          localStorage.setItem("mv_left_width", "268");
+        }}
+        title="ドラッグで幅変更（ダブルクリックで初期幅に戻す）"
+      />
 
       {/* メインエリア */}
       <main className="main-area">
@@ -576,6 +703,42 @@ export const App: React.FC = () => {
               color: "var(--text-muted)",
             }}
           >
+            <span style={{ marginRight: 2 }}>表示</span>
+            <button
+              className={`btn btn-sm ${displayOptions.showFilename ? "btn-primary" : ""}`}
+              style={{ padding: "3px 7px" }}
+              onClick={() => toggleDisplayOption("showFilename")}
+              title="サムネイル下にファイル名を表示/非表示"
+            >
+              名前
+            </button>
+            <button
+              className={`btn btn-sm ${displayOptions.showMeta ? "btn-primary" : ""}`}
+              style={{ padding: "3px 7px" }}
+              onClick={() => toggleDisplayOption("showMeta")}
+              title="サムネイル下に解像度・再生回数・ファイルサイズを表示/非表示"
+            >
+              情報
+            </button>
+            <button
+              className={`btn btn-sm ${displayOptions.showTags ? "btn-primary" : ""}`}
+              style={{ padding: "3px 7px" }}
+              onClick={() => toggleDisplayOption("showTags")}
+              title="サムネイル下にタグを表示/非表示"
+            >
+              タグ
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              fontSize: 11,
+              color: "var(--text-muted)",
+            }}
+          >
             <span style={{ marginRight: 2 }}>サイズ</span>
             {THUMB_SIZE_LEVELS.map((lv, idx) => (
               <button
@@ -584,7 +747,7 @@ export const App: React.FC = () => {
                 style={{ padding: "3px 7px", minWidth: 32 }}
                 onClick={() => {
                   setThumbLevel(idx);
-                  localStorage.setItem("mv_thumb_level", String(idx));
+                  localStorage.setItem("mv_thumb_level_v2", String(idx));
                 }}
               >
                 {lv.label}
@@ -656,6 +819,7 @@ export const App: React.FC = () => {
             tagsMap={tagsMap}
             thumbVersions={thumbVersions}
             cardWidth={cardWidth}
+            displayOptions={displayOptions}
             selectedIds={selectedVideoIds}
             onSelect={handleSelectVideo}
             onPlay={handlePlayVideo}
@@ -709,13 +873,25 @@ export const App: React.FC = () => {
 
       {/* 右側 クイックタグ付与パネル */}
       {showQuickTagPanel && (
-        <QuickTagPanel
-          tags={tags}
-          selectedVideos={selectedVideos}
-          thumbVersions={thumbVersions}
-          onClose={toggleQuickTagPanel}
-          onChanged={refreshAll}
-        />
+        <>
+          <div
+            className={`panel-resizer ${draggingSide === "right" ? "dragging" : ""}`}
+            onMouseDown={(e) => startResize("right", e)}
+            onDoubleClick={() => {
+              setRightWidth(260);
+              localStorage.setItem("mv_right_width", "260");
+            }}
+            title="ドラッグで幅変更（ダブルクリックで初期幅に戻す）"
+          />
+          <QuickTagPanel
+            tags={tags}
+            selectedVideos={selectedVideos}
+            thumbVersions={thumbVersions}
+            width={rightWidth}
+            onClose={toggleQuickTagPanel}
+            onChanged={refreshAll}
+          />
+        </>
       )}
 
       {/* コンテキストメニュー */}
@@ -918,6 +1094,19 @@ export const App: React.FC = () => {
           onClose={() => setShowUpdateModal(false)}
           onChecked={setUpdateInfo}
         />
+      )}
+
+      {/* SceneExplorer インポートモーダル */}
+      {showSceneExplorerModal && (
+        <SceneExplorerImportModal
+          onClose={() => setShowSceneExplorerModal(false)}
+          onImported={refreshAll}
+        />
+      )}
+
+      {/* キャッシュ・メンテナンスモーダル */}
+      {showMaintenanceModal && (
+        <MaintenanceModal onClose={() => setShowMaintenanceModal(false)} />
       )}
     </div>
   );

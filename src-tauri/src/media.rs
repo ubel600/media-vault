@@ -1,5 +1,8 @@
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -31,6 +34,47 @@ pub fn is_video_file(path: &Path) -> bool {
     VIDEO_EXTENSIONS.contains(&ext.as_str())
 }
 
+/// 動画ファイルの先頭64KB + 中間64KB + 末尾64KB + ファイルサイズから
+/// 高速な128bit部分ハッシュを生成（移動・リネーム検知およびサムネイルキャッシュ再利用用）
+pub fn compute_fast_content_hash(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    let mix = |data: &[u8], a: &mut u64, b: &mut u64| {
+        for &byte in data {
+            *a ^= byte as u64;
+            *a = a.wrapping_mul(0x100000001b3);
+            *b = b.wrapping_mul(0x100000001b3) ^ (byte as u64);
+        }
+    };
+
+    mix(&size.to_le_bytes(), &mut h1, &mut h2);
+
+    const CHUNK: usize = 65536;
+    let mut buf = vec![0u8; CHUNK];
+
+    if size <= (CHUNK as u64) * 3 {
+        loop {
+            let n = file.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            mix(&buf[..n], &mut h1, &mut h2);
+        }
+    } else {
+        let offsets = [0u64, size / 2 - (CHUNK as u64) / 2, size - CHUNK as u64];
+        for off in offsets {
+            file.seek(SeekFrom::Start(off)).ok()?;
+            let n = file.read(&mut buf).ok()?;
+            mix(&buf[..n], &mut h1, &mut h2);
+        }
+    }
+
+    Some(format!("{size:x}_{h1:016x}{h2:016x}"))
+}
+
 fn hidden_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
@@ -38,6 +82,57 @@ fn hidden_command(program: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// タイムアウト付きで子プロセスを実行し、stdout を安全に回収（破損動画によるハングを完全防止）
+fn run_with_timeout(mut cmd: Command, timeout: Duration, capture_stdout: bool) -> Option<(bool, Vec<u8>)> {
+    cmd.stdin(Stdio::null()).stderr(Stdio::null());
+    if capture_stdout {
+        cmd.stdout(Stdio::piped());
+    } else {
+        cmd.stdout(Stdio::null());
+    }
+
+    let mut child = cmd.spawn().ok()?;
+
+    // パイプ満杯によるデッドロックを防ぐため、stdout は別スレッドで並列読み込み
+    let reader_handle = if capture_stdout {
+        child.stdout.take().map(|mut out| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = out.read_to_end(&mut buf);
+                buf
+            })
+        })
+    } else {
+        None
+    };
+
+    let deadline = Instant::now() + timeout;
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+
+    let stdout = reader_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Some((success, stdout))
 }
 
 /// EXE横のバイナリを優先し、なければ PATH のバイナリ名を返す
@@ -73,29 +168,28 @@ pub struct ProbeInfo {
     pub bitrate: i64,
 }
 
-/// ffprobe で動画のメタデータ（長さ・解像度・コーデック・ビットレート）を一括取得
+/// ffprobe で動画のメタデータ（長さ・解像度・コーデック・ビットレート）を一括取得（タイムアウト10秒）
 pub fn probe_video(path: &Path) -> ProbeInfo {
     let bin = resolve_binary("ffprobe");
-    let output = hidden_command(&bin)
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            "-select_streams",
-            "v:0",
-        ])
-        .arg(path)
-        .output();
+    let mut cmd = hidden_command(&bin);
+    cmd.args([
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-select_streams",
+        "v:0",
+    ])
+    .arg(path);
 
-    let output = match output {
-        Ok(o) if o.status.success() => o,
+    let stdout = match run_with_timeout(cmd, Duration::from_secs(10), true) {
+        Some((true, out)) => out,
         _ => return ProbeInfo::default(),
     };
 
-    let json: serde_json::Value = match serde_json::from_slice(&output.stdout) {
+    let json: serde_json::Value = match serde_json::from_slice(&stdout) {
         Ok(v) => v,
         Err(_) => return ProbeInfo::default(),
     };
@@ -166,7 +260,7 @@ pub fn probe_video(path: &Path) -> ProbeInfo {
     info
 }
 
-/// 高速入力シークでサムネイル JPEG (幅320px) を生成
+/// 高速入力シークでサムネイル JPEG (幅320px) を生成（タイムアウト15秒）
 pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64) -> bool {
     if let Some(parent) = thumb_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -181,37 +275,40 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64
     };
 
     let bin = resolve_binary("ffmpeg");
-    let status = hidden_command(&bin)
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-ss",
-            &format!("{seek_sec:.3}"),
-            "-i",
-        ])
-        .arg(video_path)
-        .args([
-            "-frames:v",
-            "1",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            "scale=320:-2:flags=fast_bilinear",
-            "-q:v",
-            "4",
-        ])
-        .arg(thumb_path)
-        .status();
+    let mut cmd = hidden_command(&bin);
+    cmd.args([
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-ss",
+        &format!("{seek_sec:.3}"),
+        "-i",
+    ])
+    .arg(video_path)
+    .args([
+        "-frames:v",
+        "1",
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf",
+        "scale=320:-2:flags=fast_bilinear",
+        "-q:v",
+        "4",
+    ])
+    .arg(thumb_path);
 
-    if status.map(|s| s.success()).unwrap_or(false) && thumb_path.exists() {
+    if matches!(run_with_timeout(cmd, Duration::from_secs(15), false), Some((true, _)))
+        && thumb_path.exists()
+    {
         return true;
     }
 
     // シーク失敗時は先頭フレームにフォールバック
-    let fallback = hidden_command(&bin)
-        .args(["-y", "-loglevel", "error", "-i"])
+    let mut fallback = hidden_command(&bin);
+    fallback
+        .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
         .arg(video_path)
         .args([
             "-frames:v",
@@ -224,10 +321,12 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64
             "-q:v",
             "4",
         ])
-        .arg(thumb_path)
-        .status();
+        .arg(thumb_path);
 
-    fallback.map(|s| s.success()).unwrap_or(false) && thumb_path.exists()
+    matches!(
+        run_with_timeout(fallback, Duration::from_secs(15), false),
+        Some((true, _))
+    ) && thumb_path.exists()
 }
 
 /// 指定秒数のフレームからサムネイル JPEG (幅320px) を生成して上書き
@@ -328,36 +427,36 @@ fn analyze_rgb_9x8(bytes: &[u8], hist_bins: &mut [u32; 32]) -> Option<u64> {
     Some(hash)
 }
 
-/// 指定秒の1フレームをメモリパイプで 9x8 RGB24 (216バイト) 取得
+/// 指定秒の1フレームをメモリパイプで 9x8 RGB24 (216バイト) 取得（タイムアウト8秒）
 fn sample_frame_rgb_9x8(bin: &str, video_path: &Path, seek_sec: f64) -> Option<Vec<u8>> {
-    let output = hidden_command(bin)
-        .args([
-            "-loglevel",
-            "error",
-            "-ss",
-            &format!("{seek_sec:.3}"),
-            "-i",
-        ])
-        .arg(video_path)
-        .args([
-            "-frames:v",
-            "1",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            "scale=9:8:flags=area,format=rgb24",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .output()
-        .ok()?;
+    let mut cmd = hidden_command(bin);
+    cmd.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-ss",
+        &format!("{seek_sec:.3}"),
+        "-i",
+    ])
+    .arg(video_path)
+    .args([
+        "-frames:v",
+        "1",
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf",
+        "scale=9:8:flags=area,format=rgb24",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]);
 
-    if !output.status.success() || output.stdout.len() < 9 * 8 * 3 {
+    let (ok, stdout) = run_with_timeout(cmd, Duration::from_secs(8), true)?;
+    if !ok || stdout.len() < 9 * 8 * 3 {
         return None;
     }
-    Some(output.stdout)
+    Some(stdout)
 }
 
 /// 動画の16地点（5%〜95%）から：

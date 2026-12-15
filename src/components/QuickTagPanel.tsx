@@ -7,6 +7,7 @@ interface Props {
   tags: TagItem[];
   selectedVideos: VideoItem[];
   thumbVersions: Record<number, number>;
+  width: number;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
@@ -15,6 +16,7 @@ export const QuickTagPanel: React.FC<Props> = ({
   tags,
   selectedVideos,
   thumbVersions,
+  width,
   onClose,
   onChanged,
 }) => {
@@ -108,7 +110,7 @@ export const QuickTagPanel: React.FC<Props> = ({
   };
 
   return (
-    <aside className="quick-tag-panel">
+    <aside className="quick-tag-panel" style={{ width }}>
       <div className="quick-tag-header">
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
           <Tag size={14} />

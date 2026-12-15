@@ -436,6 +436,7 @@ mod tests {
             codec: p.codec.clone(),
             bitrate: p.bitrate,
             thumb_ready: true,
+            thumb_failed: false,
             phash_ready: true,
             play_count: 0,
             last_played_at: 0,

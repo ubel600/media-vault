@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Plus, Tag, Trash2, X } from "lucide-react";
+import { Check, Pencil, Plus, Tag, Trash2, X } from "lucide-react";
 import { TAG_COLORS, TagItem } from "../types";
 
 interface Props {
@@ -19,16 +19,54 @@ export const TagManagerModal: React.FC<Props> = ({
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(TAG_COLORS[0]);
   const [checkedTagIds, setCheckedTagIds] = useState<Set<number>>(new Set());
+
+  // インライン編集状態
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editColor, setEditColor] = useState(TAG_COLORS[0]);
+
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const toggleCheck = (id: number) => {
+    if (editingId === id) return;
     setCheckedTagIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  };
+
+  const startEdit = (tag: TagItem) => {
+    setError(null);
+    setEditingId(tag.id);
+    setEditName(tag.name);
+    setEditColor(tag.color);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditName("");
+  };
+
+  const handleSaveEdit = async (id: number) => {
+    if (!editName.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await invoke("update_tag", {
+        id,
+        name: editName.trim(),
+        color: editColor,
+      });
+      setEditingId(null);
+      await onChanged();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCreateTag = async (e: React.FormEvent) => {
@@ -89,6 +127,7 @@ export const TagManagerModal: React.FC<Props> = ({
     setBusy(true);
     try {
       await invoke("delete_tag", { id });
+      if (editingId === id) setEditingId(null);
       setCheckedTagIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
@@ -113,7 +152,7 @@ export const TagManagerModal: React.FC<Props> = ({
             <Tag size={16} />
             {targetVideoIds.length > 0
               ? `タグを編集（選択中: ${targetVideoIds.length}件）`
-              : "タグ管理"}
+              : "タグ管理（作成・編集・削除）"}
           </div>
           <button className="btn-icon" onClick={onClose}>
             <X size={16} />
@@ -174,17 +213,94 @@ export const TagManagerModal: React.FC<Props> = ({
               display: "flex",
               flexDirection: "column",
               gap: 4,
-              maxHeight: 320,
+              maxHeight: 340,
               overflowY: "auto",
             }}
           >
             {tags.length === 0 ? (
-              <div style={{ color: "var(--text-muted)", padding: 16, textAlign: "center" }}>
+              <div
+                style={{
+                  color: "var(--text-muted)",
+                  padding: 16,
+                  textAlign: "center",
+                }}
+              >
                 まだタグがありません。上の入力欄から作成できます。
               </div>
             ) : (
               tags.map((tag) => {
                 const checked = checkedTagIds.has(tag.id);
+                const isEditing = editingId === tag.id;
+
+                if (isEditing) {
+                  return (
+                    <div
+                      key={tag.id}
+                      style={{
+                        padding: 10,
+                        borderRadius: 8,
+                        background: "var(--bg-panel)",
+                        border: "1px solid var(--accent)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          className="input"
+                          style={{ flex: 1 }}
+                          value={editName}
+                          autoFocus
+                          onChange={(e) => setEditName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") handleSaveEdit(tag.id);
+                            if (e.key === "Escape") cancelEdit();
+                          }}
+                          disabled={busy}
+                        />
+                        <button
+                          className="btn btn-sm btn-primary"
+                          disabled={busy || !editName.trim()}
+                          onClick={() => handleSaveEdit(tag.id)}
+                        >
+                          <Check size={13} /> 保存
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={cancelEdit}
+                        >
+                          取消
+                        </button>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                          色:
+                        </span>
+                        {TAG_COLORS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setEditColor(c)}
+                            style={{
+                              width: 17,
+                              height: 17,
+                              borderRadius: "50%",
+                              background: c,
+                              border:
+                                editColor === c
+                                  ? "2px solid #fff"
+                                  : "2px solid transparent",
+                              cursor: "pointer",
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={tag.id}
@@ -198,6 +314,16 @@ export const TagManagerModal: React.FC<Props> = ({
                     <span className="nav-item-label">{tag.name}</span>
                     <span className="nav-count">{tag.count}</span>
                     {checked && <Check size={14} />}
+                    <button
+                      className="btn-icon"
+                      title="タグ名・色を編集"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startEdit(tag);
+                      }}
+                    >
+                      <Pencil size={13} />
+                    </button>
                     <button
                       className="btn-icon"
                       title="タグ自体を削除"

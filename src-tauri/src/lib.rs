@@ -4,6 +4,7 @@ mod media;
 mod models;
 mod protocol;
 mod scanner;
+mod scene_explorer;
 mod stream_server;
 mod updater;
 
@@ -23,8 +24,9 @@ use crate::media::{
     is_web_native_video, prepare_playable_mp4,
 };
 use crate::models::{
-    AppStats, DuplicateGroup, DuplicateSearchOptions, FolderItem, PlayVideoPayload,
-    PlayerSizeConfig, TagItem, UpdateCheckResult, UpdateConfig, VideoItem, VideoQuery,
+    AppStats, CacheCleanupResult, CacheStats, DuplicateGroup, DuplicateSearchOptions, FolderItem,
+    PlayVideoPayload, PlayerSizeConfig, SceneExplorerImportResult, SceneExplorerPaths, TagItem,
+    UpdateCheckResult, UpdateConfig, VideoItem, VideoQuery,
 };
 
 pub struct AppState {
@@ -33,6 +35,7 @@ pub struct AppState {
     pub transcode_dir: PathBuf,
     pub stream_port: u16,
     pub scanning: Arc<AtomicBool>,
+    pub cancel_scan: Arc<AtomicBool>,
     pub current_playback: Mutex<Option<PlayVideoPayload>>,
 }
 
@@ -104,9 +107,10 @@ fn start_scan_internal(
     let db = state.db.clone();
     let thumb_dir = state.thumb_dir.clone();
     let flag = state.scanning.clone();
+    let cancel = state.cancel_scan.clone();
 
     std::thread::spawn(move || {
-        scanner::run_scan(app, db, thumb_dir, folders, flag);
+        scanner::run_scan(app, db, thumb_dir, folders, flag, cancel);
     });
 
     Ok(true)
@@ -115,6 +119,16 @@ fn start_scan_internal(
 #[tauri::command]
 fn scan_all_folders(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     start_scan_internal(app, &state, None)
+}
+
+#[tauri::command]
+fn cancel_scan(state: State<'_, AppState>) -> bool {
+    if state.scanning.load(Ordering::SeqCst) {
+        state.cancel_scan.store(true, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
 }
 
 #[tauri::command]
@@ -395,6 +409,9 @@ async fn set_thumbnail_from_time(
         let thumb_path = thumb_dir.join(format!("{video_id}.jpg"));
         generate_thumbnail_at(Path::new(&path_str), &thumb_path, time_sec)?;
         db.mark_thumb_ready(video_id)?;
+        if let Ok(Some(hs)) = db.get_video_content_hash(video_id) {
+            let _ = std::fs::copy(&thumb_path, thumb_dir.join(format!("h_{hs}.jpg")));
+        }
         Ok::<(), String>(())
     })
     .await
@@ -417,6 +434,9 @@ async fn set_thumbnail_from_image(
         let thumb_path = thumb_dir.join(format!("{video_id}.jpg"));
         generate_thumbnail_from_image(Path::new(&image_path), &thumb_path)?;
         db.mark_thumb_ready(video_id)?;
+        if let Ok(Some(hs)) = db.get_video_content_hash(video_id) {
+            let _ = std::fs::copy(&thumb_path, thumb_dir.join(format!("h_{hs}.jpg")));
+        }
         Ok::<(), String>(())
     })
     .await
@@ -507,6 +527,153 @@ async fn apply_update_and_restart(
 }
 
 #[tauri::command]
+fn detect_scene_explorer_paths() -> SceneExplorerPaths {
+    scene_explorer::detect_default_paths()
+}
+
+#[tauri::command]
+async fn import_from_scene_explorer(
+    state: State<'_, AppState>,
+    db_path: String,
+    scexd_path: String,
+    import_play_counts: bool,
+) -> Result<SceneExplorerImportResult, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        scene_explorer::import_from_scene_explorer(&db, &db_path, &scexd_path, import_play_counts)
+    })
+    .await
+    .map_err(|e| format!("インポートタスクエラー: {e}"))?
+}
+
+fn is_orphan_thumb_file(
+    filename: &str,
+    valid_ids: &std::collections::HashSet<i64>,
+    valid_hashes: &std::collections::HashSet<String>,
+) -> bool {
+    let stem = match filename.strip_suffix(".jpg") {
+        Some(s) => s,
+        None => return true,
+    };
+    if let Some(hash) = stem.strip_prefix("h_") {
+        !valid_hashes.contains(hash)
+    } else if let Ok(id) = stem.parse::<i64>() {
+        !valid_ids.contains(&id)
+    } else {
+        true
+    }
+}
+
+#[tauri::command]
+async fn inspect_cache(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let transcode_dir = state.transcode_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (valid_ids, valid_hashes) = db.get_valid_cache_keys()?;
+        let mut stats = CacheStats {
+            total_thumb_files: 0,
+            total_thumb_bytes: 0,
+            orphan_thumb_files: 0,
+            orphan_thumb_bytes: 0,
+            transcoded_files: 0,
+            transcoded_bytes: 0,
+        };
+
+        if let Ok(entries) = std::fs::read_dir(&thumb_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                stats.total_thumb_files += 1;
+                stats.total_thumb_bytes += size;
+
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if is_orphan_thumb_file(name, &valid_ids, &valid_hashes) {
+                    stats.orphan_thumb_files += 1;
+                    stats.orphan_thumb_bytes += size;
+                }
+            }
+        }
+
+        if let Ok(entries) = std::fs::read_dir(&transcode_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                stats.transcoded_files += 1;
+                stats.transcoded_bytes += size;
+            }
+        }
+
+        Ok(stats)
+    })
+    .await
+    .map_err(|e| format!("キャッシュ検査エラー: {e}"))?
+}
+
+#[tauri::command]
+async fn cleanup_orphan_cache(
+    state: State<'_, AppState>,
+    include_transcoded: bool,
+) -> Result<CacheCleanupResult, String> {
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let transcode_dir = state.transcode_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let (valid_ids, valid_hashes) = db.get_valid_cache_keys()?;
+        let mut deleted_files = 0usize;
+        let mut freed_bytes = 0u64;
+
+        if let Ok(entries) = std::fs::read_dir(&thumb_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if is_orphan_thumb_file(name, &valid_ids, &valid_hashes) {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    if std::fs::remove_file(&path).is_ok() {
+                        deleted_files += 1;
+                        freed_bytes += size;
+                    }
+                }
+            }
+        }
+
+        if include_transcoded {
+            if let Ok(entries) = std::fs::read_dir(&transcode_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    if std::fs::remove_file(&path).is_ok() {
+                        deleted_files += 1;
+                        freed_bytes += size;
+                    }
+                }
+            }
+        }
+
+        Ok(CacheCleanupResult {
+            deleted_files,
+            freed_bytes,
+        })
+    })
+    .await
+    .map_err(|e| format!("キャッシュ削除エラー: {e}"))?
+}
+
+#[tauri::command]
 fn reveal_in_explorer(state: State<'_, AppState>, video_id: i64) -> Result<(), String> {
     let path_str = state
         .db
@@ -547,6 +714,7 @@ pub fn run() {
         transcode_dir,
         stream_port,
         scanning: Arc::new(AtomicBool::new(false)),
+        cancel_scan: Arc::new(AtomicBool::new(false)),
         current_playback: Mutex::new(None),
     };
 
@@ -565,6 +733,7 @@ pub fn run() {
             add_folder,
             remove_folder,
             scan_all_folders,
+            cancel_scan,
             is_scanning,
             query_videos,
             list_tags,
@@ -588,6 +757,10 @@ pub fn run() {
             save_update_config,
             check_for_updates,
             apply_update_and_restart,
+            detect_scene_explorer_paths,
+            import_from_scene_explorer,
+            inspect_cache,
+            cleanup_orphan_cache,
             open_external_player,
             reveal_in_explorer,
         ])

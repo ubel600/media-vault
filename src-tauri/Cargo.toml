@@ -1,6 +1,6 @@
 [package]
 name = "media-vault"
-version = "1.0.1"
+version = "1.0.2"
 description = "高速ローカル動画メディア管理アプリ"
 authors = ["MediaVault"]
 edition = "2021"

@@ -101,7 +101,15 @@ impl Database {
             [],
         );
         let _ = conn.execute(
+            "ALTER TABLE videos ADD COLUMN content_hash TEXT",
+            [],
+        );
+        let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_videos_play_count ON videos(play_count DESC)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_videos_content_hash ON videos(content_hash)",
             [],
         );
 
@@ -180,15 +188,15 @@ impl Database {
         Ok(result)
     }
 
-    /// 既存ファイル一覧を (path -> (id, size, mtime, thumb_ready, phash_status)) で取得
+    /// 既存ファイル一覧を (path -> (id, size, mtime, thumb_ready, phash_status, content_hash)) で取得
     pub fn get_existing_files_map(
         &self,
         folder_path: &str,
-    ) -> Result<HashMap<String, (i64, i64, i64, bool, i32)>, String> {
+    ) -> Result<HashMap<String, (i64, i64, i64, bool, i32, Option<String>)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, path, size, mtime, thumb_ready, phash_status
+                "SELECT id, path, size, mtime, thumb_ready, phash_status, content_hash
                  FROM videos WHERE folder_path = ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -202,6 +210,7 @@ impl Database {
                         row.get::<_, i64>(3)?,
                         row.get::<_, i32>(4)? != 0,
                         row.get::<_, i32>(5)?,
+                        row.get::<_, Option<String>>(6)?,
                     ),
                 ))
             })
@@ -213,6 +222,85 @@ impl Database {
             map.insert(k, v);
         }
         Ok(map)
+    }
+
+    pub fn set_video_content_hash(&self, id: i64, content_hash: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE videos SET content_hash = ?2 WHERE id = ?1",
+            params![id, content_hash],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_video_content_hash(&self, id: i64) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT content_hash FROM videos WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map(|o| o.flatten())
+        .map_err(|e| e.to_string())
+    }
+
+    /// 同じ content_hash を持ち、元のパスがディスク上から消えている動画レコードを探す（移動・リネーム検知）
+    pub fn find_moved_video_by_hash(
+        &self,
+        content_hash: &str,
+    ) -> Result<Option<(i64, String, bool, i32)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, path, thumb_ready, phash_status
+                 FROM videos WHERE content_hash = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![content_hash], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)? != 0,
+                    r.get::<_, i32>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+
+        for r in rows {
+            let (id, old_path, thumb_ready, phash_status) = r.map_err(|e| e.to_string())?;
+            if !Path::new(&old_path).exists() {
+                return Ok(Some((id, old_path, thumb_ready, phash_status)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 移動・リネームされた動画のパス情報だけを更新し、ID・サムネ・タグ・再生回数・指紋を全引き継ぎ
+    pub fn relocate_video(
+        &self,
+        id: i64,
+        new_path: &str,
+        new_filename: &str,
+        new_folder_path: &str,
+        size: i64,
+        mtime: i64,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE videos SET
+               path = ?2,
+               filename = ?3,
+               folder_path = ?4,
+               size = ?5,
+               mtime = ?6
+             WHERE id = ?1",
+            params![id, new_path, new_filename, new_folder_path, size, mtime],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// 動画の基本情報を一括 Upsert して ID を返す
@@ -246,6 +334,7 @@ impl Database {
     }
 
     /// メタデータ・サムネイル・pHash・カラーヒストグラムを更新
+    /// thumb_state: 0=未処理, 1=生成完了, 2=生成失敗
     pub fn update_video_analysis(
         &self,
         id: i64,
@@ -254,7 +343,7 @@ impl Database {
         height: i32,
         codec: &str,
         bitrate: i64,
-        thumb_ready: bool,
+        thumb_state: i32,
         phash: Option<&str>,
         color_hist: Option<&str>,
         phash_status: i32,
@@ -279,7 +368,7 @@ impl Database {
                 height,
                 codec,
                 bitrate,
-                if thumb_ready { 1 } else { 0 },
+                thumb_state,
                 phash,
                 color_hist,
                 phash_status
@@ -327,8 +416,9 @@ impl Database {
                         height: row.get(8)?,
                         codec: row.get(9)?,
                         bitrate: row.get(10)?,
-                        thumb_ready: row.get::<_, i32>(11)? != 0,
-                        phash_ready: row.get::<_, i32>(12)? == 1,
+                        thumb_ready: row.get::<_, i32>(11)? == 1,
+                        thumb_failed: row.get::<_, i32>(11)? == 2,
+                        phash_ready: matches!(row.get::<_, i32>(12)?, 1 | 3),
                         play_count: row.get(13)?,
                         last_played_at: row.get(14)?,
                         tags: Vec::new(),
@@ -399,6 +489,132 @@ impl Database {
         Ok(())
     }
 
+    /// インポート照合用に全動画の (id, path, filename, size, play_count) を取得
+    pub fn list_videos_for_matching(&self) -> Result<Vec<(i64, String, String, i64, i64)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, filename, size, play_count FROM videos")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    /// タグ名から既存タグを取得、なければ新規作成して (id, created_new) を返す
+    pub fn get_or_create_tag(&self, name: &str, color: &str) -> Result<(i64, bool), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("空のタグ名です".into());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if let Some(existing_id) = conn
+            .query_row(
+                "SELECT id FROM tags WHERE name = ?1 COLLATE NOCASE",
+                params![trimmed],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            return Ok((existing_id, false));
+        }
+
+        conn.execute(
+            "INSERT INTO tags (name, color) VALUES (?1, ?2)",
+            params![trimmed, color],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((conn.last_insert_rowid(), true))
+    }
+
+    /// 動画とタグのペアを一括登録し、新規追加された件数を返す
+    pub fn bulk_insert_video_tags(&self, pairs: &[(i64, i64)]) -> Result<usize, String> {
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut added = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR IGNORE INTO video_tags (video_id, tag_id) VALUES (?1, ?2)")
+                .map_err(|e| e.to_string())?;
+            for &(vid, tid) in pairs {
+                let changed = stmt.execute(params![vid, tid]).map_err(|e| e.to_string())?;
+                added += changed;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(added)
+    }
+
+    /// 再生回数をインポート（既存値より大きい場合のみ更新）
+    pub fn bulk_merge_play_counts(&self, updates: &[(i64, i64, i64)]) -> Result<usize, String> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "UPDATE videos
+                     SET play_count = MAX(play_count, ?2),
+                         last_played_at = MAX(last_played_at, ?3)
+                     WHERE id = ?1 AND play_count < ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            for &(vid, count, last_access) in updates {
+                let changed = stmt
+                    .execute(params![vid, count, last_access])
+                    .map_err(|e| e.to_string())?;
+                updated += changed;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    /// 孤立キャッシュ判定用に、DB に現存する全動画 ID と content_hash を取得
+    pub fn get_valid_cache_keys(
+        &self,
+    ) -> Result<(std::collections::HashSet<i64>, std::collections::HashSet<String>), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, content_hash FROM videos")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))
+            .map_err(|e| e.to_string())?;
+
+        let mut ids = std::collections::HashSet::new();
+        let mut hashes = std::collections::HashSet::new();
+        for r in rows {
+            let (id, h) = r.map_err(|e| e.to_string())?;
+            ids.insert(id);
+            if let Some(hs) = h {
+                if !hs.is_empty() {
+                    hashes.insert(hs);
+                }
+            }
+        }
+        Ok((ids, hashes))
+    }
+
     /// 高速フィルタ＋ソート付き動画一覧取得
     pub fn query_videos(&self, query: &VideoQuery) -> Result<Vec<VideoItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -453,8 +669,9 @@ impl Database {
                     height: row.get(8)?,
                     codec: row.get(9)?,
                     bitrate: row.get(10)?,
-                    thumb_ready: row.get::<_, i32>(11)? != 0,
-                    phash_ready: row.get::<_, i32>(12)? == 1,
+                    thumb_ready: row.get::<_, i32>(11)? == 1,
+                    thumb_failed: row.get::<_, i32>(11)? == 2,
+                    phash_ready: matches!(row.get::<_, i32>(12)?, 1 | 3),
                     play_count: row.get(13)?,
                     last_played_at: row.get(14)?,
                     tags: Vec::new(),
@@ -688,7 +905,8 @@ impl Database {
                         height: row.get(8)?,
                         codec: row.get(9)?,
                         bitrate: row.get(10)?,
-                        thumb_ready: row.get::<_, i32>(11)? != 0,
+                        thumb_ready: row.get::<_, i32>(11)? == 1,
+                        thumb_failed: row.get::<_, i32>(11)? == 2,
                         phash_ready: matches!(row.get::<_, i32>(12)?, 1 | 3),
                         play_count: row.get(13)?,
                         last_played_at: row.get(14)?,

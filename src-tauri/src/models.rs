@@ -16,6 +16,7 @@ pub struct VideoItem {
     pub codec: String,
     pub bitrate: i64,
     pub thumb_ready: bool,
+    pub thumb_failed: bool,
     pub phash_ready: bool,
     pub play_count: i64,
     pub last_played_at: i64,
@@ -150,4 +151,44 @@ pub struct UpdateCheckResult {
     pub download_url: String,
     pub asset_name: String,
     pub asset_size: u64,
+}
+
+/// SceneExplorer の自動検出パス
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneExplorerPaths {
+    pub db_path: String,
+    pub scexd_path: String,
+}
+
+/// SceneExplorer インポート結果サマリー
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneExplorerImportResult {
+    pub tags_found: usize,
+    pub tags_created: usize,
+    pub matched_videos: usize,
+    pub tag_links_added: usize,
+    pub play_counts_updated: usize,
+    pub unmatched_videos: usize,
+}
+
+/// キャッシュ使用状況
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStats {
+    pub total_thumb_files: usize,
+    pub total_thumb_bytes: u64,
+    pub orphan_thumb_files: usize,
+    pub orphan_thumb_bytes: u64,
+    pub transcoded_files: usize,
+    pub transcoded_bytes: u64,
+}
+
+/// キャッシュ削除結果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheCleanupResult {
+    pub deleted_files: usize,
+    pub freed_bytes: u64,
 }

@@ -11,6 +11,7 @@ export interface VideoItem {
   codec: string;
   bitrate: number;
   thumbReady: boolean;
+  thumbFailed: boolean;
   phashReady: boolean;
   playCount: number;
   lastPlayedAt: number;
@@ -52,6 +53,12 @@ export interface ScanProgress {
   total: number;
   message: string;
   done: boolean;
+}
+
+export interface CardDisplayOptions {
+  showFilename: boolean;
+  showMeta: boolean;
+  showTags: boolean;
 }
 
 export interface VideoQuery {
@@ -102,6 +109,34 @@ export interface UpdateCheckResult {
   downloadUrl: string;
   assetName: string;
   assetSize: number;
+}
+
+export interface SceneExplorerPaths {
+  dbPath: string;
+  scexdPath: string;
+}
+
+export interface SceneExplorerImportResult {
+  tagsFound: number;
+  tagsCreated: number;
+  matchedVideos: number;
+  tagLinksAdded: number;
+  playCountsUpdated: number;
+  unmatchedVideos: number;
+}
+
+export interface CacheStats {
+  totalThumbFiles: number;
+  totalThumbBytes: number;
+  orphanThumbFiles: number;
+  orphanThumbBytes: number;
+  transcodedFiles: number;
+  transcodedBytes: number;
+}
+
+export interface CacheCleanupResult {
+  deletedFiles: number;
+  freedBytes: number;
 }
 
 export const TAG_COLORS = [

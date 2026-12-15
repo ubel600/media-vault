@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Film, Play } from "lucide-react";
 import {
+  CardDisplayOptions,
   TagItem,
   VideoItem,
   formatBytes,
@@ -14,6 +15,7 @@ interface Props {
   tagsMap: Map<number, TagItem>;
   thumbVersions: Record<number, number>;
   cardWidth: number;
+  displayOptions: CardDisplayOptions;
   selectedIds: Set<number>;
   onSelect: (video: VideoItem, event: React.MouseEvent) => void;
   onPlay: (video: VideoItem) => void;
@@ -21,7 +23,6 @@ interface Props {
 }
 
 const GAP = 12;
-const META_HEIGHT = 74;
 const OVERSCAN_ROWS = 2;
 
 export const VirtualVideoGrid: React.FC<Props> = ({
@@ -29,6 +30,7 @@ export const VirtualVideoGrid: React.FC<Props> = ({
   tagsMap,
   thumbVersions,
   cardWidth,
+  displayOptions,
   selectedIds,
   onSelect,
   onPlay,
@@ -66,14 +68,30 @@ export const VirtualVideoGrid: React.FC<Props> = ({
     });
   };
 
+  const showAnyBody =
+    displayOptions.showFilename ||
+    displayOptions.showMeta ||
+    displayOptions.showTags;
+
+  const isCompact = cardWidth <= 130;
+
   const layout = useMemo(() => {
-    const cols = Math.max(1, Math.floor((viewportWidth + GAP) / (cardWidth + GAP)));
-    const actualCardWidth = (viewportWidth - GAP * (cols - 1)) / cols;
+    const gap = isCompact ? 8 : GAP;
+    const cols = Math.max(1, Math.floor((viewportWidth + gap) / (cardWidth + gap)));
+    // 余白を埋めるためにカードが過剰に引き伸ばされないよう上限を設ける
+    const filledWidth = (viewportWidth - gap * (cols - 1)) / cols;
+    const actualCardWidth = Math.min(cardWidth * 1.25, filledWidth);
     const thumbHeight = Math.round((actualCardWidth * 9) / 16);
-    const cardHeight = thumbHeight + META_HEIGHT;
-    const rowHeight = cardHeight + GAP;
+    const metaHeight = showAnyBody
+      ? (isCompact ? 10 : 14) +
+        (displayOptions.showFilename ? (isCompact ? 17 : 20) : 0) +
+        (displayOptions.showMeta ? (isCompact ? 15 : 18) : 0) +
+        (displayOptions.showTags ? (isCompact ? 19 : 22) : 0)
+      : 0;
+    const cardHeight = thumbHeight + metaHeight;
+    const rowHeight = cardHeight + gap;
     const totalRows = Math.ceil(videos.length / cols);
-    const totalHeight = Math.max(0, totalRows * rowHeight - GAP);
+    const totalHeight = Math.max(0, totalRows * rowHeight - gap);
 
     const startRow = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS);
     const endRow = Math.min(
@@ -82,6 +100,7 @@ export const VirtualVideoGrid: React.FC<Props> = ({
     );
 
     return {
+      gap,
       cols,
       actualCardWidth,
       cardHeight,
@@ -90,7 +109,18 @@ export const VirtualVideoGrid: React.FC<Props> = ({
       startRow,
       endRow,
     };
-  }, [viewportWidth, viewportHeight, scrollTop, cardWidth, videos.length]);
+  }, [
+    viewportWidth,
+    viewportHeight,
+    scrollTop,
+    cardWidth,
+    isCompact,
+    videos.length,
+    showAnyBody,
+    displayOptions.showFilename,
+    displayOptions.showMeta,
+    displayOptions.showTags,
+  ]);
 
   const visibleItems = useMemo(() => {
     const items: Array<{ video: VideoItem; top: number; left: number }> = [];
@@ -103,7 +133,7 @@ export const VirtualVideoGrid: React.FC<Props> = ({
         items.push({
           video: videos[index],
           top: row * layout.rowHeight,
-          left: col * (layout.actualCardWidth + GAP),
+          left: col * (layout.actualCardWidth + layout.gap),
         });
       }
     }
@@ -144,7 +174,9 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                 ) : (
                   <div className="thumb-placeholder">
                     <Film size={24} />
-                    <span>サムネ生成中</span>
+                    <span>
+                      {video.thumbFailed ? "サムネ取得不可" : "サムネ生成中"}
+                    </span>
                   </div>
                 )}
 
@@ -167,46 +199,76 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="card-body">
-                <div className="card-title" title={video.path}>
-                  {video.filename}
-                </div>
-                <div className="card-meta">
-                  <span>
-                    {video.width > 0 ? `${video.width}×${video.height}` : "解析待ち"}
-                  </span>
-                  <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
-                    <span
-                      title="再生回数"
-                      style={{
-                        color: video.playCount > 0 ? "#93c5fd" : undefined,
-                        fontWeight: video.playCount > 0 ? 600 : 400,
-                      }}
+              {showAnyBody && (
+                <div
+                  className="card-body"
+                  style={isCompact ? { padding: "4px 6px", gap: 3 } : undefined}
+                >
+                  {displayOptions.showFilename && (
+                    <div
+                      className="card-title"
+                      style={isCompact ? { fontSize: 11 } : undefined}
+                      title={video.path}
                     >
-                      ▶ {video.playCount}回
-                    </span>
-                    <span>{formatBytes(video.size)}</span>
-                  </span>
-                </div>
-                <div className="card-tags">
-                  {video.tags.slice(0, 4).map((tid) => {
-                    const tag = tagsMap.get(tid);
-                    if (!tag) return null;
-                    return (
-                      <span
-                        key={tid}
-                        className="tag-chip"
-                        style={{ borderLeft: `3px solid ${tag.color}` }}
-                      >
-                        {tag.name}
+                      {video.filename}
+                    </div>
+                  )}
+                  {displayOptions.showMeta && (
+                    <div
+                      className="card-meta"
+                      style={isCompact ? { fontSize: 10 } : undefined}
+                    >
+                      <span>
+                        {isCompact
+                          ? `▶ ${video.playCount}`
+                          : video.width > 0
+                          ? `${video.width}×${video.height}`
+                          : "解析待ち"}
                       </span>
-                    );
-                  })}
-                  {video.tags.length > 4 && (
-                    <span className="tag-chip">+{video.tags.length - 4}</span>
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          gap: 8,
+                          alignItems: "center",
+                        }}
+                      >
+                        {!isCompact && (
+                          <span
+                            title="再生回数"
+                            style={{
+                              color: video.playCount > 0 ? "#93c5fd" : undefined,
+                              fontWeight: video.playCount > 0 ? 600 : 400,
+                            }}
+                          >
+                            ▶ {video.playCount}回
+                          </span>
+                        )}
+                        <span>{formatBytes(video.size)}</span>
+                      </span>
+                    </div>
+                  )}
+                  {displayOptions.showTags && (
+                    <div className="card-tags">
+                      {video.tags.slice(0, 4).map((tid) => {
+                        const tag = tagsMap.get(tid);
+                        if (!tag) return null;
+                        return (
+                          <span
+                            key={tid}
+                            className="tag-chip"
+                            style={{ borderLeft: `3px solid ${tag.color}` }}
+                          >
+                            {tag.name}
+                          </span>
+                        );
+                      })}
+                      {video.tags.length > 4 && (
+                        <span className="tag-chip">+{video.tags.length - 4}</span>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
+              )}
             </div>
           );
         })}
