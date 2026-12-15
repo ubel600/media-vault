@@ -104,6 +104,10 @@ export const App: React.FC = () => {
   // 選択状態
   const [selectedVideoIds, setSelectedVideoIds] = useState<Set<number>>(new Set());
   const lastSelectedIndexRef = useRef<number | null>(null);
+  const [inlinePlaying, setInlinePlaying] = useState<{
+    videoId: number;
+    url: string;
+  } | null>(null);
 
   // モーダル・メニュー
   const [showTagModal, setShowTagModal] = useState(false);
@@ -179,6 +183,8 @@ export const App: React.FC = () => {
   // スキャン進捗
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [showScanBanner, setShowScanBanner] = useState(false);
+  const scanBannerTimerRef = useRef<number | null>(null);
 
   // プレイヤー固定サイズ設定
   const [playerSize, setPlayerSize] = useState<PlayerSizeConfig>({
@@ -267,6 +273,17 @@ export const App: React.FC = () => {
       const p = event.payload;
       setScanProgress(p);
       setScanning(!p.done);
+      setShowScanBanner(true);
+      if (scanBannerTimerRef.current !== null) {
+        window.clearTimeout(scanBannerTimerRef.current);
+        scanBannerTimerRef.current = null;
+      }
+      if (p.done) {
+        scanBannerTimerRef.current = window.setTimeout(() => {
+          setShowScanBanner(false);
+          scanBannerTimerRef.current = null;
+        }, 4500);
+      }
       const now = Date.now();
       if (p.done || now - lastRefreshAt > 1200) {
         lastRefreshAt = now;
@@ -322,7 +339,14 @@ export const App: React.FC = () => {
   };
 
   const handleScanAll = async () => {
-    const started = await invoke<boolean>("scan_all_folders");
+    const started = await invoke<boolean>("scan_all_folders", {
+      priorityFolder: selectedFolder,
+    });
+    if (started) setScanning(true);
+  };
+
+  const handleStartDuplicateAnalysis = async () => {
+    const started = await invoke<boolean>("start_duplicate_analysis");
     if (started) setScanning(true);
   };
 
@@ -371,6 +395,7 @@ export const App: React.FC = () => {
 
   const handlePlayVideo = useCallback(
     async (video: VideoItem) => {
+      setInlinePlaying(null);
       const playlistIds = videos.map((v) => v.id);
       await invoke("open_player_window", {
         videoId: video.id,
@@ -379,6 +404,19 @@ export const App: React.FC = () => {
     },
     [videos]
   );
+
+  const handleInlinePlay = useCallback(async (video: VideoItem) => {
+    // サムネイル上再生と同時にこの動画を選択状態にして、そのまま右パネルでタグ付与できるようにする
+    setSelectedVideoIds(new Set([video.id]));
+    try {
+      const url = await invoke<string>("get_inline_playback_url", {
+        videoId: video.id,
+      });
+      setInlinePlaying({ videoId: video.id, url });
+    } catch {
+      setInlinePlaying(null);
+    }
+  }, []);
 
   const handleDeleteSelected = async () => {
     if (selectedVideoIds.size === 0) return;
@@ -764,6 +802,75 @@ export const App: React.FC = () => {
           </button>
         </header>
 
+        {/* 全体スキャンプログレスバー */}
+        {showScanBanner && scanProgress && (
+          <div className="scan-banner">
+            <div className="scan-banner-top">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <strong style={{ color: scanProgress.done ? "#86efac" : "#93c5fd" }}>
+                  {scanProgress.done
+                    ? "処理完了"
+                    : scanProgress.phase === "discover"
+                    ? "ファイル検索中"
+                    : scanProgress.phase === "duplicate_analyze"
+                    ? "重複チェック用データを解析中"
+                    : "サムネイル生成中"}
+                </strong>
+                <span style={{ color: "var(--text-secondary)" }}>
+                  {scanProgress.message}
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {!scanProgress.done && scanProgress.total > 0 && (
+                  <strong style={{ fontVariantNumeric: "tabular-nums", color: "#93c5fd" }}>
+                    {Math.min(
+                      100,
+                      Math.round((scanProgress.current / scanProgress.total) * 100)
+                    )}
+                    %
+                  </strong>
+                )}
+                {!scanProgress.done ? (
+                  <button className="btn btn-sm btn-danger" onClick={handleCancelScan}>
+                    <X size={12} /> 中断
+                  </button>
+                ) : (
+                  <button
+                    className="btn-icon"
+                    onClick={() => setShowScanBanner(false)}
+                    title="閉じる"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="scan-banner-bar">
+              {!scanProgress.done && scanProgress.total === 0 ? (
+                <div className="scan-banner-fill indeterminate" />
+              ) : (
+                <div
+                  className="scan-banner-fill"
+                  style={{
+                    width: `${
+                      scanProgress.done
+                        ? 100
+                        : scanProgress.total > 0
+                        ? Math.min(
+                            100,
+                            Math.round(
+                              (scanProgress.current / scanProgress.total) * 100
+                            )
+                          )
+                        : 0
+                    }%`,
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 複数選択ツールバー */}
         {selectedVideoIds.size > 0 && (
           <div className="selection-bar">
@@ -804,7 +911,7 @@ export const App: React.FC = () => {
             </div>
             <div style={{ maxWidth: 420, lineHeight: 1.6 }}>
               {folders.length === 0
-                ? "左上の「フォルダを追加」から動画フォルダを選ぶと、サムネイル生成と重複検知用の映像指紋（dHash）を並列で高速作成します。"
+                ? "左上の「フォルダを追加」から動画フォルダを選ぶと、サムネイルと動画情報を並列で高速生成します。"
                 : "検索キーワードやタグ絞り込み条件を変更してみてください。"}
             </div>
             {folders.length === 0 && (
@@ -821,7 +928,10 @@ export const App: React.FC = () => {
             cardWidth={cardWidth}
             displayOptions={displayOptions}
             selectedIds={selectedVideoIds}
+            inlinePlaying={inlinePlaying}
             onSelect={handleSelectVideo}
+            onInlinePlay={handleInlinePlay}
+            onStopInlinePlay={() => setInlinePlaying(null)}
             onPlay={handlePlayVideo}
             onContextMenu={(video, e) => {
               if (!selectedVideoIds.has(video.id)) {
@@ -841,7 +951,7 @@ export const App: React.FC = () => {
             </span>
             <span>合計容量: {formatBytes(stats?.totalSize ?? 0)}</span>
             <span>
-              重複指紋済: {stats?.phashReadyCount ?? 0} / {stats?.totalVideos ?? 0}
+              重複解析済: {stats?.phashReadyCount ?? 0} / {stats?.totalVideos ?? 0}
             </span>
             {stats && !stats.ffmpegAvailable && (
               <span style={{ color: "#f87171" }}>
@@ -1003,7 +1113,9 @@ export const App: React.FC = () => {
           onClose={() => setShowDuplicateModal(false)}
           onPlay={handlePlayVideo}
           onDeleted={refreshAll}
-          onStartScan={handleScanAll}
+          onStartDuplicateAnalysis={handleStartDuplicateAnalysis}
+          analyzedCount={stats?.phashReadyCount ?? 0}
+          totalCount={stats?.totalVideos ?? 0}
         />
       )}
 

@@ -19,9 +19,9 @@ use crate::models::ScanProgress;
 struct AnalysisTask {
     id: i64,
     path: PathBuf,
+    folder_path: String,
     content_hash: Option<String>,
     need_thumb: bool,
-    need_phash: bool,
 }
 
 fn hash_thumb_path(thumb_dir: &Path, content_hash: &str) -> PathBuf {
@@ -55,6 +55,7 @@ pub fn run_scan(
     db: Arc<Database>,
     thumb_dir: PathBuf,
     folders: Vec<String>,
+    priority_folder: Option<String>,
     scanning_flag: Arc<AtomicBool>,
     cancel_flag: Arc<AtomicBool>,
 ) {
@@ -133,8 +134,18 @@ pub fn run_scan(
 
             seen_paths.insert(path_str.clone());
             total_discovered += 1;
+            if total_discovered % 25 == 0 {
+                emit_progress(
+                    &app,
+                    "discover",
+                    total_discovered,
+                    0,
+                    format!("動画ファイルを検索中... ({total_discovered}件発見)"),
+                    false,
+                );
+            }
 
-            if let Some(&(id, old_size, old_mtime, thumb_ready, phash_status, ref old_hash)) =
+            if let Some(&(id, old_size, old_mtime, thumb_ready, _phash_status, ref old_hash)) =
                 existing.get(&path_str)
             {
                 let thumb_path = thumb_dir.join(format!("{id}.jpg"));
@@ -161,8 +172,8 @@ pub fn run_scan(
                     }
                 }
 
-                // phash_status == 3 が最新の16点指紋＋色彩ヒストグラム完了状態
-                if unchanged && thumb_ready && thumb_exists && phash_status == 3 {
+                // 通常スキャンではサムネイル生成完了を基準にスキップ（超高速化）
+                if unchanged && thumb_ready && thumb_exists {
                     continue;
                 }
 
@@ -182,19 +193,19 @@ pub fn run_scan(
                 tasks.push(AnalysisTask {
                     id: id_final,
                     path: path.to_path_buf(),
+                    folder_path: folder.clone(),
                     content_hash: current_hash,
                     need_thumb: !(unchanged && thumb_ready && thumb_exists),
-                    need_phash: !(unchanged && phash_status == 3),
                 });
             } else {
                 // 新規パス発見 → 部分ハッシュで移動・リネームを高速検知
                 let content_hash = compute_fast_content_hash(path);
 
                 if let Some(ref hs) = content_hash {
-                    if let Ok(Some((moved_id, _old_path, moved_thumb_ready, moved_phash_status))) =
+                    if let Ok(Some((moved_id, _old_path, moved_thumb_ready, _moved_phash_status))) =
                         db.find_moved_video_by_hash(hs)
                     {
-                        // 元の場所から消えた同一動画を発見 → パスだけ更新してサムネ・タグ・再生回数・指紋を全引き継ぎ
+                        // 元の場所から消えた同一動画を発見 → パスだけ更新してサムネ・タグ・再生回数・解析データを全引き継ぎ
                         if db
                             .relocate_video(moved_id, &path_str, &filename, folder, size, mtime)
                             .is_ok()
@@ -210,15 +221,15 @@ pub fn run_scan(
                                 }
                             }
                             let thumb_ok = moved_thumb_ready && id_thumb.exists();
-                            if thumb_ok && moved_phash_status == 3 {
+                            if thumb_ok {
                                 continue;
                             }
                             tasks.push(AnalysisTask {
                                 id: moved_id,
                                 path: path.to_path_buf(),
+                                folder_path: folder.clone(),
                                 content_hash,
                                 need_thumb: !thumb_ok,
-                                need_phash: moved_phash_status != 3,
                             });
                             continue;
                         }
@@ -242,9 +253,9 @@ pub fn run_scan(
                     tasks.push(AnalysisTask {
                         id,
                         path: path.to_path_buf(),
+                        folder_path: folder.clone(),
                         content_hash,
                         need_thumb: !restored_thumb,
-                        need_phash: true,
                     });
                 }
             }
@@ -287,7 +298,7 @@ pub fn run_scan(
         "analyze",
         0,
         total_tasks,
-        format!("解析・サムネイル・重複指紋を並列生成中 (0 / {total_tasks})"),
+        format!("サムネイル・動画情報を高速生成中 (0 / {total_tasks})"),
         false,
     );
 
@@ -299,8 +310,16 @@ pub fn run_scan(
     let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build();
     let completed = Arc::new(AtomicUsize::new(0));
 
-    let run_parallel = || {
-        tasks.par_iter().for_each(|task| {
+    // 表示中の優先フォルダがあれば先に処理し、残りを続けて処理する（Rayon の Work-Stealing で後回しにならないように分離）
+    let (priority_tasks, other_tasks): (Vec<AnalysisTask>, Vec<AnalysisTask>) =
+        if let Some(ref pf) = priority_folder {
+            tasks.into_iter().partition(|t| &t.folder_path == pf)
+        } else {
+            (Vec::new(), tasks)
+        };
+
+    let process_slice = |slice: &[AnalysisTask]| {
+        slice.par_iter().for_each(|task| {
             if cancel_flag.load(Ordering::Relaxed) {
                 return;
             }
@@ -326,20 +345,7 @@ pub fn run_scan(
                 2
             };
 
-            if cancel_flag.load(Ordering::Relaxed) {
-                return;
-            }
-
-            let (phash_opt, hist_opt, phash_status) = if task.need_phash {
-                match compute_video_fingerprints(&task.path, probe.duration_ms) {
-                    Some((h, hist)) => (Some(h), Some(hist), 3),
-                    None => (None, None, 2),
-                }
-            } else {
-                (None, None, 3)
-            };
-
-            let _ = db.update_video_analysis(
+            let _ = db.update_video_basic_analysis(
                 task.id,
                 probe.duration_ms,
                 probe.width,
@@ -347,9 +353,6 @@ pub fn run_scan(
                 &probe.codec,
                 probe.bitrate,
                 thumb_state,
-                phash_opt.as_deref(),
-                hist_opt.as_deref(),
-                phash_status,
             );
 
             let done_now = completed.fetch_add(1, Ordering::Relaxed) + 1;
@@ -359,11 +362,20 @@ pub fn run_scan(
                     "analyze",
                     done_now,
                     total_tasks,
-                    format!("解析・サムネイル・重複指紋を生成中 ({done_now} / {total_tasks})"),
+                    format!("サムネイル・動画情報を高速生成中 ({done_now} / {total_tasks})"),
                     false,
                 );
             }
         });
+    };
+
+    let run_parallel = || {
+        if !priority_tasks.is_empty() {
+            process_slice(&priority_tasks);
+        }
+        if !other_tasks.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+            process_slice(&other_tasks);
+        }
     };
 
     match pool {
@@ -383,6 +395,108 @@ pub fn run_scan(
         format!("スキャン完了（{total_tasks}件を処理 / 合計 {total_discovered}件）")
     };
     emit_progress(&app, "done", processed, total_tasks, done_msg, true);
+}
+
+/// 重複検出用の映像データ（16点フレーム＋色彩分布）を未解析の動画だけ並列生成
+pub fn run_duplicate_analysis(
+    app: AppHandle,
+    db: Arc<Database>,
+    scanning_flag: Arc<AtomicBool>,
+    cancel_flag: Arc<AtomicBool>,
+) {
+    let _guard = ResetFlagOnDrop(scanning_flag, cancel_flag.clone());
+    cancel_flag.store(false, Ordering::SeqCst);
+
+    let targets = match db.list_videos_needing_duplicate_analysis() {
+        Ok(list) => list,
+        Err(err) => {
+            emit_progress(&app, "done", 0, 0, format!("重複解析の準備に失敗: {err}"), true);
+            return;
+        }
+    };
+
+    let total = targets.len();
+    if total == 0 {
+        emit_progress(
+            &app,
+            "done",
+            0,
+            0,
+            "すべての動画の重複チェック用データは解析済みです".into(),
+            true,
+        );
+        return;
+    }
+
+    emit_progress(
+        &app,
+        "duplicate_analyze",
+        0,
+        total,
+        format!("重複チェック用データを解析中 (0 / {total})"),
+        false,
+    );
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build();
+    let completed = Arc::new(AtomicUsize::new(0));
+
+    let run_parallel = || {
+        targets.par_iter().for_each(|(id, path_str, duration_ms)| {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
+            let path = Path::new(path_str);
+            if !path.exists() {
+                return;
+            }
+            let dur = if *duration_ms > 0 {
+                *duration_ms
+            } else {
+                probe_video(path).duration_ms
+            };
+
+            let (phash_opt, hist_opt, status) = match compute_video_fingerprints(path, dur) {
+                Some((h, hist)) => (Some(h), Some(hist), 3),
+                None => (None, None, 2),
+            };
+
+            let _ = db.update_video_duplicate_data(
+                *id,
+                phash_opt.as_deref(),
+                hist_opt.as_deref(),
+                status,
+            );
+
+            let done_now = completed.fetch_add(1, Ordering::Relaxed) + 1;
+            if done_now == total || done_now % 2 == 0 || total <= 20 {
+                emit_progress(
+                    &app,
+                    "duplicate_analyze",
+                    done_now,
+                    total,
+                    format!("重複チェック用データを解析中 ({done_now} / {total})"),
+                    false,
+                );
+            }
+        });
+    };
+
+    match pool {
+        Ok(p) => p.install(run_parallel),
+        Err(_) => run_parallel(),
+    }
+
+    let processed = completed.load(Ordering::Relaxed);
+    let was_cancelled = cancel_flag.load(Ordering::SeqCst);
+    let msg = if was_cancelled {
+        format!("重複解析を中断しました（{processed} / {total}件まで保存済み）")
+    } else {
+        format!("重複チェック用データの解析が完了しました（{processed}件）")
+    };
+    emit_progress(&app, "done", processed, total, msg, true);
 }
 
 struct ResetFlagOnDrop(Arc<AtomicBool>, Arc<AtomicBool>);

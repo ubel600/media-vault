@@ -165,6 +165,8 @@ pub struct SceneExplorerPaths {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneExplorerImportResult {
+    pub se_files_count: usize,
+    pub se_tagged_links_count: usize,
     pub tags_found: usize,
     pub tags_created: usize,
     pub matched_videos: usize,

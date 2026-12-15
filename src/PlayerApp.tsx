@@ -7,10 +7,14 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Pause,
   Pin,
   PinOff,
+  Play,
   Repeat,
   RefreshCw,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   PLAYER_SIZE_PRESETS,
@@ -28,6 +32,11 @@ export const PlayerApp: React.FC = () => {
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [thumbSaved, setThumbSaved] = useState(false);
   const [seekToast, setSeekToast] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(1.0);
+  const [muted, setMuted] = useState(false);
   const [sizeConfig, setSizeConfig] = useState<PlayerSizeConfig>({
     width: 960,
     height: 540,
@@ -35,6 +44,8 @@ export const PlayerApp: React.FC = () => {
   });
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
+  const draggingSeekRef = useRef(false);
   const seekToastTimerRef = useRef<number | null>(null);
 
   const showSeekToast = useCallback((text: string) => {
@@ -49,14 +60,15 @@ export const PlayerApp: React.FC = () => {
   }, []);
 
   const seekBy = useCallback(
-    (deltaSec: number) => {
+    (deltaSec: number, labelPrefix?: string) => {
       const video = videoRef.current;
       if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
       const nextTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
       video.currentTime = nextTime;
-      const sign = deltaSec > 0 ? `+${deltaSec}秒` : `${deltaSec}秒`;
+      const secSign = deltaSec > 0 ? `+${deltaSec}秒` : `${deltaSec}秒`;
+      const label = labelPrefix ? `${labelPrefix} (${secSign})` : secSign;
       showSeekToast(
-        `${sign}  (${formatDuration(nextTime * 1000)} / ${formatDuration(video.duration * 1000)})`
+        `${label}  (${formatDuration(nextTime * 1000)} / ${formatDuration(video.duration * 1000)})`
       );
     },
     [showSeekToast]
@@ -144,11 +156,11 @@ export const PlayerApp: React.FC = () => {
           break;
         case "ArrowRight":
           e.preventDefault();
-          seekBy(5);
+          seekBy(10);
           break;
         case "ArrowLeft":
           e.preventDefault();
-          seekBy(-5);
+          seekBy(-10);
           break;
         case "ArrowUp":
           e.preventDefault();
@@ -180,10 +192,19 @@ export const PlayerApp: React.FC = () => {
     (e: React.WheelEvent<HTMLDivElement>) => {
       if (e.deltaY === 0) return;
       e.preventDefault();
-      const step = e.ctrlKey ? 15 : e.shiftKey ? 1 : 5;
-      // ホイール下（手前）で早送り、上（奥）で巻き戻し
-      const delta = e.deltaY > 0 ? step : -step;
-      seekBy(delta);
+      const video = videoRef.current;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const isUpperHalf = e.clientY - rect.top < rect.height / 2;
+      const dir = e.deltaY > 0 ? 1 : -1;
+
+      if (e.shiftKey) {
+        seekBy(dir * 1);
+      } else if (isUpperHalf && video && Number.isFinite(video.duration) && video.duration > 0) {
+        const step = Math.max(1, Math.round(video.duration * 0.05));
+        seekBy(dir * step, dir > 0 ? "+5%" : "-5%");
+      } else {
+        seekBy(dir * 10);
+      }
     },
     [seekBy]
   );
@@ -232,6 +253,44 @@ export const PlayerApp: React.FC = () => {
       // ignore
     }
   };
+
+  const seekToClientX = useCallback((clientX: number) => {
+    const bar = seekBarRef.current;
+    const video = videoRef.current;
+    if (!bar || !video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const next = ratio * video.duration;
+    video.currentTime = next;
+    setCurrentTime(next);
+  }, []);
+
+  const handleSeekMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    draggingSeekRef.current = true;
+    seekToClientX(e.clientX);
+
+    const onMove = (ev: MouseEvent) => {
+      if (draggingSeekRef.current) seekToClientX(ev.clientX);
+    };
+    const onUp = () => {
+      draggingSeekRef.current = false;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const togglePlayPause = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) video.play().catch(() => {});
+    else video.pause();
+  };
+
+  const progressPercent =
+    duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
 
   const aspectInfo =
     payload && payload.video.width > 0 && payload.video.height > 0
@@ -349,13 +408,30 @@ export const PlayerApp: React.FC = () => {
             ref={videoRef}
             className="player-video"
             src={srcUrl}
-            controls
             autoPlay
             loop={loop}
             playsInline
+            onClick={togglePlayPause}
             onLoadedMetadata={() => {
               if (videoRef.current) {
                 videoRef.current.playbackRate = playbackRate;
+                videoRef.current.volume = volume;
+                videoRef.current.muted = muted;
+                setDuration(videoRef.current.duration || 0);
+                setCurrentTime(videoRef.current.currentTime || 0);
+              }
+            }}
+            onTimeUpdate={() => {
+              if (videoRef.current && !draggingSeekRef.current) {
+                setCurrentTime(videoRef.current.currentTime || 0);
+              }
+            }}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onVolumeChange={() => {
+              if (videoRef.current) {
+                setVolume(videoRef.current.volume);
+                setMuted(videoRef.current.muted);
               }
             }}
             onError={(e) => {
@@ -403,6 +479,80 @@ export const PlayerApp: React.FC = () => {
             </div>
           </div>
         )}
+      </div>
+
+      {/* 下部 極太シークバー＋コントロール */}
+      <div className="player-controls">
+        <div
+          ref={seekBarRef}
+          className="player-seek-hitarea"
+          onMouseDown={handleSeekMouseDown}
+          title="クリックまたはドラッグで再生位置を移動"
+        >
+          <div className="player-seek-track">
+            <div
+              className="player-seek-fill"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+          <div
+            className="player-seek-thumb"
+            style={{ left: `${progressPercent}%` }}
+          />
+        </div>
+
+        <div className="player-controls-row">
+          <button
+            className="btn-icon"
+            onClick={togglePlayPause}
+            title="再生 / 一時停止 (Space)"
+          >
+            {isPlaying ? <Pause size={15} /> : <Play size={15} fill="currentColor" />}
+          </button>
+
+          <span>
+            {formatDuration(currentTime * 1000)} / {formatDuration(duration * 1000)}
+          </span>
+
+          <div
+            style={{
+              marginLeft: "auto",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <button
+              className="btn-icon"
+              onClick={() => {
+                if (videoRef.current) {
+                  videoRef.current.muted = !videoRef.current.muted;
+                }
+              }}
+              title="ミュート切替"
+            >
+              {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setVolume(v);
+                setMuted(v === 0);
+                if (videoRef.current) {
+                  videoRef.current.volume = v;
+                  videoRef.current.muted = v === 0;
+                }
+              }}
+              style={{ width: 84 }}
+              title="音量"
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

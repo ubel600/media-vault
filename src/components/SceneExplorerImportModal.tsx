@@ -196,9 +196,11 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
               >
                 <CheckCircle2 size={15} /> インポート完了
               </div>
-              <div>検出タグ数: {result.tagsFound}件（新規作成: {result.tagsCreated}件）</div>
-              <div>照合できた動画: {result.matchedVideos}本</div>
-              <div>新規付与されたタグ紐付け: {result.tagLinksAdded}件</div>
+              <div>
+                SceneExplorer 読込: 動画 {result.seFilesCount}件 / タグ {result.tagsFound}件（新規作成: {result.tagsCreated}件）/ タグ紐付け {result.seTaggedLinksCount}件
+              </div>
+              <div>照合できた動画: <strong>{result.matchedVideos}本</strong></div>
+              <div>新規付与されたタグ紐付け: <strong>{result.tagLinksAdded}件</strong></div>
               {importPlayCounts && (
                 <div>再生回数を反映した動画: {result.playCountsUpdated}本</div>
               )}

@@ -117,6 +117,8 @@ export interface SceneExplorerPaths {
 }
 
 export interface SceneExplorerImportResult {
+  seFilesCount: number;
+  seTaggedLinksCount: number;
   tagsFound: number;
   tagsCreated: number;
   matchedVideos: number;

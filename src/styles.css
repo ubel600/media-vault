@@ -40,8 +40,8 @@ body,
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 18px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -422,7 +422,7 @@ body,
 
 .thumb-badge-duration {
   position: absolute;
-  right: 6px;
+  left: 6px;
   bottom: 6px;
   background: rgba(0, 0, 0, 0.78);
   color: #fff;
@@ -431,6 +431,7 @@ body,
   padding: 1px 5px;
   border-radius: 4px;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 
 .thumb-badge-res {
@@ -444,33 +445,53 @@ body,
   font-weight: 600;
   padding: 1px 5px;
   border-radius: 4px;
+  pointer-events: none;
 }
 
-.thumb-play-overlay {
+.thumb-corner-btn {
   position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.25);
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-
-.video-card:hover .thumb-play-overlay {
-  opacity: 1;
-}
-
-.play-circle {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: rgba(59, 130, 246, 0.92);
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.84);
   color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, transform 0.1s;
+  z-index: 4;
+}
+
+.video-card:hover .thumb-corner-btn,
+.thumb-corner-btn.always-visible {
+  opacity: 1;
+}
+
+.thumb-corner-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: scale(1.06);
+}
+
+.thumb-btn-top-right {
+  top: 6px;
+  right: 6px;
+}
+
+.thumb-btn-bottom-right {
+  bottom: 6px;
+  right: 6px;
+}
+
+.thumb-inline-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  display: block;
 }
 
 .card-body {
@@ -546,6 +567,56 @@ body,
   height: 100%;
   background: linear-gradient(90deg, #3b82f6, #8b5cf6);
   transition: width 0.15s;
+}
+
+/* スキャン全体プログレスバナー */
+.scan-banner {
+  padding: 8px 16px;
+  background: rgba(15, 23, 42, 0.92);
+  border-bottom: 1px solid rgba(59, 130, 246, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.scan-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.scan-banner-bar {
+  width: 100%;
+  height: 8px;
+  background: var(--bg-input);
+  border-radius: 999px;
+  overflow: hidden;
+  position: relative;
+}
+
+.scan-banner-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+  border-radius: 999px;
+  transition: width 0.18s ease-out;
+}
+
+.scan-banner-fill.indeterminate {
+  width: 35%;
+  position: absolute;
+  animation: scan-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes scan-slide {
+  0% {
+    left: -35%;
+  }
+  100% {
+    left: 100%;
+  }
 }
 
 /* 空状態 */
@@ -816,6 +887,65 @@ body,
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+/* プレイヤー下部 コントロール＆極太シークバー */
+.player-controls {
+  background: rgba(13, 16, 23, 0.96);
+  border-top: 1px solid #1f2738;
+  padding: 6px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.player-seek-hitarea {
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  position: relative;
+}
+
+.player-seek-track {
+  width: 100%;
+  height: 14px;
+  background: #222b3e;
+  border-radius: 999px;
+  overflow: hidden;
+  position: relative;
+  border: 1px solid #33415c;
+}
+
+.player-seek-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3b82f6, #60a5fa);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.player-seek-thumb {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid #3b82f6;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.player-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 右側 クイックタグ付与パネル */

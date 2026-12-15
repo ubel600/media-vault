@@ -22,15 +22,20 @@ interface Props {
   onClose: () => void;
   onPlay: (video: VideoItem) => void;
   onDeleted: () => Promise<void>;
-  onStartScan: () => Promise<void>;
+  onStartDuplicateAnalysis: () => Promise<void>;
+  analyzedCount: number;
+  totalCount: number;
 }
 
 export const DuplicateModal: React.FC<Props> = ({
   onClose,
   onPlay,
   onDeleted,
-  onStartScan,
+  onStartDuplicateAnalysis,
+  analyzedCount,
+  totalCount,
 }) => {
+  const unanalyzedCount = Math.max(0, totalCount - analyzedCount);
   const [minSimilarity, setMinSimilarity] = useState(80);
   const [useFrameMatch, setUseFrameMatch] = useState(true);
   const [useColorHist, setUseColorHist] = useState(true);
@@ -296,15 +301,17 @@ export const DuplicateModal: React.FC<Props> = ({
               ③ 時系列シーケンス（途中CM貫通・誤検知防止）
             </label>
             <button
-              className="btn btn-sm"
+              className={`btn btn-sm ${unanalyzedCount > 0 ? "btn-primary" : ""}`}
               style={{ marginLeft: "auto" }}
               onClick={async () => {
-                await onStartScan();
+                await onStartDuplicateAnalysis();
                 onClose();
               }}
-              title="既存動画に最新の16点指紋・色彩ヒストグラムを生成します"
+              title="重複チェックが未解析の動画に対して類似解析データを生成します"
             >
-              最新指紋を再スキャン
+              {unanalyzedCount > 0
+                ? `未解析の動画を解析 (${unanalyzedCount}件)`
+                : "解析済み（再確認）"}
             </button>
           </div>
         </div>
@@ -332,7 +339,7 @@ export const DuplicateModal: React.FC<Props> = ({
                 color: "var(--text-secondary)",
               }}
             >
-              3方式の映像指紋を高速照合中...
+              3方式の類似データを高速照合中...
             </div>
           ) : groups.length === 0 ? (
             <div
@@ -346,7 +353,10 @@ export const DuplicateModal: React.FC<Props> = ({
               一致率 {minSimilarity}% 以上の類似・重複動画は見つかりませんでした。
               <br />
               <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                ※旧バージョンでスキャン済みの動画は右上の「最新指紋を再スキャン」を実行すると広告挿入・色彩検知の精度が上がります。
+                重複解析済: {analyzedCount} / {totalCount} 本
+                {unanalyzedCount > 0
+                  ? `（未解析が ${unanalyzedCount} 本あります。右上の「未解析の動画を解析」を実行してください）`
+                  : ""}
               </span>
             </div>
           ) : (

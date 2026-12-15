@@ -333,9 +333,9 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
-    /// メタデータ・サムネイル・pHash・カラーヒストグラムを更新
+    /// メタデータ・サムネイルのみ高速更新（通常スキャン用）
     /// thumb_state: 0=未処理, 1=生成完了, 2=生成失敗
-    pub fn update_video_analysis(
+    pub fn update_video_basic_analysis(
         &self,
         id: i64,
         duration_ms: i64,
@@ -344,9 +344,6 @@ impl Database {
         codec: &str,
         bitrate: i64,
         thumb_state: i32,
-        phash: Option<&str>,
-        color_hist: Option<&str>,
-        phash_status: i32,
     ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
@@ -356,23 +353,56 @@ impl Database {
                height = ?4,
                codec = ?5,
                bitrate = ?6,
-               thumb_ready = ?7,
-               phash = COALESCE(?8, phash),
-               color_hist = COALESCE(?9, color_hist),
-               phash_status = ?10
+               thumb_ready = ?7
              WHERE id = ?1",
-            params![
-                id,
-                duration_ms,
-                width,
-                height,
-                codec,
-                bitrate,
-                thumb_state,
-                phash,
-                color_hist,
-                phash_status
-            ],
+            params![id, duration_ms, width, height, codec, bitrate, thumb_state],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// 重複解析が未完了（phash_status != 3）の動画一覧を取得
+    pub fn list_videos_needing_duplicate_analysis(&self) -> Result<Vec<(i64, String, i64)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, path, duration_ms FROM videos
+                 WHERE phash_status != 3
+                 ORDER BY id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    /// 重複チェック用データ（16点フレーム＋色彩ヒストグラム）のみ更新
+    pub fn update_video_duplicate_data(
+        &self,
+        id: i64,
+        phash: Option<&str>,
+        color_hist: Option<&str>,
+        phash_status: i32,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE videos SET
+               phash = COALESCE(?2, phash),
+               color_hist = COALESCE(?3, color_hist),
+               phash_status = ?4
+             WHERE id = ?1",
+            params![id, phash, color_hist, phash_status],
         )
         .map_err(|e| e.to_string())?;
         Ok(())

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Film, Play } from "lucide-react";
+import { ExternalLink, Film, Play, Square } from "lucide-react";
 import {
   CardDisplayOptions,
   TagItem,
@@ -17,7 +17,10 @@ interface Props {
   cardWidth: number;
   displayOptions: CardDisplayOptions;
   selectedIds: Set<number>;
+  inlinePlaying: { videoId: number; url: string } | null;
   onSelect: (video: VideoItem, event: React.MouseEvent) => void;
+  onInlinePlay: (video: VideoItem) => void;
+  onStopInlinePlay: () => void;
   onPlay: (video: VideoItem) => void;
   onContextMenu: (video: VideoItem, event: React.MouseEvent) => void;
 }
@@ -32,7 +35,10 @@ export const VirtualVideoGrid: React.FC<Props> = ({
   cardWidth,
   displayOptions,
   selectedIds,
+  inlinePlaying,
   onSelect,
+  onInlinePlay,
+  onStopInlinePlay,
   onPlay,
   onContextMenu,
 }) => {
@@ -164,39 +170,81 @@ export const VirtualVideoGrid: React.FC<Props> = ({
               }}
             >
               <div className="thumb-box">
-                {video.thumbReady ? (
-                  <img
-                    src={thumbUrl(video.id, thumbVersions[video.id])}
-                    alt={video.filename}
-                    loading="lazy"
-                    decoding="async"
-                  />
+                {inlinePlaying && inlinePlaying.videoId === video.id ? (
+                  <>
+                    <video
+                      key={inlinePlaying.url}
+                      src={inlinePlaying.url}
+                      className="thumb-inline-video"
+                      controls
+                      autoPlay
+                      loop
+                      playsInline
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    />
+                    <button
+                      type="button"
+                      className="thumb-corner-btn thumb-btn-top-right always-visible"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onStopInlinePlay();
+                      }}
+                      title="サムネイル再生を停止"
+                    >
+                      <Square size={12} fill="currentColor" />
+                    </button>
+                  </>
                 ) : (
-                  <div className="thumb-placeholder">
-                    <Film size={24} />
-                    <span>
-                      {video.thumbFailed ? "サムネ取得不可" : "サムネ生成中"}
+                  <>
+                    {video.thumbReady ? (
+                      <img
+                        src={thumbUrl(video.id, thumbVersions[video.id])}
+                        alt={video.filename}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : (
+                      <div className="thumb-placeholder">
+                        <Film size={24} />
+                        <span>
+                          {video.thumbFailed ? "サムネ取得不可" : "サムネ生成中"}
+                        </span>
+                      </div>
+                    )}
+
+                    {resLabel && <span className="thumb-badge-res">{resLabel}</span>}
+                    <span className="thumb-badge-duration">
+                      {formatDuration(video.durationMs)}
                     </span>
-                  </div>
+
+                    {/* 右上: サムネイル上でインライン再生（そのままタグ付与可能） */}
+                    <button
+                      type="button"
+                      className="thumb-corner-btn thumb-btn-top-right"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInlinePlay(video);
+                      }}
+                      title="サムネイル上で再生（選択状態のままタグ付与可能）"
+                    >
+                      <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
+                    </button>
+
+                    {/* 右下: 固定サイズ別ウィンドウで再生 */}
+                    <button
+                      type="button"
+                      className="thumb-corner-btn thumb-btn-bottom-right"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlay(video);
+                      }}
+                      title="固定サイズ別ウィンドウで再生"
+                    >
+                      <ExternalLink size={13} />
+                    </button>
+                  </>
                 )}
-
-                {resLabel && <span className="thumb-badge-res">{resLabel}</span>}
-                <span className="thumb-badge-duration">
-                  {formatDuration(video.durationMs)}
-                </span>
-
-                <div
-                  className="thumb-play-overlay"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPlay(video);
-                  }}
-                  title="固定サイズ別ウィンドウで再生"
-                >
-                  <div className="play-circle">
-                    <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
-                  </div>
-                </div>
               </div>
 
               {showAnyBody && (

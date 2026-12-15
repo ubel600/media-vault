@@ -93,23 +93,19 @@ pub fn import_from_scene_explorer(
     let se_doc = Connection::open_with_flags(doc_p, flags)
         .map_err(|e| format!(".scexd ファイルの読み込みに失敗しました: {e}"))?;
 
-    // 1. db.sqlite3 から DbInfo.dbid を取得（なければ空文字で全件対象）
+    // 1. db.sqlite3 から DbInfo.dbid を取得
     let dbid_opt: Option<String> = se_db
-        .query_row("SELECT dbid FROM DbInfo LIMIT 1", [], |r| r.get(0))
+        .query_row("SELECT dbid FROM DbInfo WHERE id = 1", [], |r| r.get(0))
+        .or_else(|_| se_db.query_row("SELECT dbid FROM DbInfo LIMIT 1", [], |r| r.get(0)))
         .ok();
 
-    // 2. db.sqlite3 から FileInfo を読み込み: se_file_id -> (full_path, name, size, opencount, lastaccess)
-    let mut se_files: HashMap<i64, (String, String, i64, i64, i64)> = HashMap::new();
+    // 2. db.sqlite3 から FileInfo を読み込み: se_file_id -> (full_path, name, size)
+    let mut se_files: HashMap<i64, (String, String, i64)> = HashMap::new();
     {
-        // opencount / lastaccess が古いバージョンにない場合にも対応
-        let sql_full =
-            "SELECT id, COALESCE(directory,''), COALESCE(name,''), COALESCE(size,0), COALESCE(opencount,0), COALESCE(lastaccess,0) FROM FileInfo";
-        let sql_basic =
-            "SELECT id, COALESCE(directory,''), COALESCE(name,''), COALESCE(size,0), 0, 0 FROM FileInfo";
-
         let mut stmt = se_db
-            .prepare(sql_full)
-            .or_else(|_| se_db.prepare(sql_basic))
+            .prepare(
+                "SELECT id, COALESCE(directory,''), COALESCE(name,''), COALESCE(size,0) FROM FileInfo",
+            )
             .map_err(|e| format!("FileInfo テーブルの読み込みに失敗しました: {e}"))?;
 
         let rows = stmt
@@ -118,23 +114,25 @@ pub fn import_from_scene_explorer(
                 let dir: String = r.get(1)?;
                 let name: String = r.get(2)?;
                 let size: i64 = r.get(3)?;
-                let open_count: i64 = r.get(4)?;
-                let last_access: i64 = r.get(5)?;
-                Ok((id, join_dir_and_name(&dir, &name), name, size, open_count, last_access))
+                Ok((id, join_dir_and_name(&dir, &name), name, size))
             })
             .map_err(|e| format!("FileInfo クエリ失敗: {e}"))?;
 
         for row in rows.flatten() {
-            se_files.insert(row.0, (row.1, row.2, row.3, row.4, row.5));
+            se_files.insert(row.0, (row.1, row.2, row.3));
         }
     }
 
-    // 3. .scexd から Tag テーブルを読み込み: se_tag_id -> tag_name
-    let mut se_tags: HashMap<i64, String> = HashMap::new();
+    // 3. .scexd から Tag テーブルを読み込み（まず dbid 一致を試し、0件なら dbid 制限を解除して全件読み込み）
+    let mut all_tag_rows: Vec<(i64, String, String)> = Vec::new();
     {
         let mut stmt = se_doc
-            .prepare("SELECT tagid, tag, COALESCE(dbid,'') FROM Tag")
-            .map_err(|e| format!("Tag テーブルの読み込みに失敗しました（正しい .scexd ファイルか確認してください）: {e}"))?;
+            .prepare("SELECT tagid, COALESCE(tag,''), COALESCE(dbid,'') FROM Tag")
+            .map_err(|e| {
+                format!(
+                    "Tag テーブルの読み込みに失敗しました（正しい .scexd ファイルか確認してください）: {e}"
+                )
+            })?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
@@ -144,23 +142,37 @@ pub fn import_from_scene_explorer(
                 ))
             })
             .map_err(|e| format!("Tag クエリ失敗: {e}"))?;
+        for r in rows.flatten() {
+            all_tag_rows.push(r);
+        }
+    }
 
-        for row in rows.flatten() {
-            let (tid, name, row_dbid) = row;
-            if let Some(ref target_dbid) = dbid_opt {
-                if !row_dbid.is_empty() && row_dbid != *target_dbid {
+    let use_dbid_filter = if let Some(ref target) = dbid_opt {
+        all_tag_rows
+            .iter()
+            .any(|(_, _, d)| !d.is_empty() && d.eq_ignore_ascii_case(target))
+    } else {
+        false
+    };
+
+    let mut se_tags: HashMap<i64, String> = HashMap::new();
+    for (tid, name, row_dbid) in &all_tag_rows {
+        if use_dbid_filter {
+            if let Some(ref target) = dbid_opt {
+                if !row_dbid.is_empty() && !row_dbid.eq_ignore_ascii_case(target) {
                     continue;
                 }
             }
-            let trimmed = name.trim().to_string();
-            if !trimmed.is_empty() {
-                se_tags.insert(tid, trimmed);
-            }
+        }
+        let trimmed = name.trim().to_string();
+        if !trimmed.is_empty() {
+            se_tags.insert(*tid, trimmed);
         }
     }
 
     // 4. .scexd から Tagged テーブルを読み込み: se_file_id -> Vec<se_tag_id>
     let mut se_tagged: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut se_tagged_links_count = 0usize;
     {
         let mut stmt = se_doc
             .prepare("SELECT id, tagid, COALESCE(dbid,'') FROM Tagged")
@@ -177,18 +189,52 @@ pub fn import_from_scene_explorer(
 
         for row in rows.flatten() {
             let (fid, tid, row_dbid) = row;
-            if let Some(ref target_dbid) = dbid_opt {
-                if !row_dbid.is_empty() && row_dbid != *target_dbid {
-                    continue;
+            if use_dbid_filter {
+                if let Some(ref target) = dbid_opt {
+                    if !row_dbid.is_empty() && !row_dbid.eq_ignore_ascii_case(target) {
+                        continue;
+                    }
                 }
             }
             if se_tags.contains_key(&tid) {
                 se_tagged.entry(fid).or_default().push(tid);
+                se_tagged_links_count += 1;
             }
         }
     }
 
-    // 5. MediaVault 側のタグを作成・マッピング
+    // 5. .scexd から Access テーブル（再生回数 opencount / lastaccess）を読み込み
+    let mut se_access: HashMap<i64, (i64, i64)> = HashMap::new();
+    if import_play_counts {
+        if let Ok(mut stmt) = se_doc.prepare(
+            "SELECT id, COALESCE(opencount,0), COALESCE(lastaccess,0), COALESCE(dbid,'') FROM Access",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (fid, cnt, last, row_dbid) = row;
+                    if use_dbid_filter {
+                        if let Some(ref target) = dbid_opt {
+                            if !row_dbid.is_empty() && !row_dbid.eq_ignore_ascii_case(target) {
+                                continue;
+                            }
+                        }
+                    }
+                    if cnt > 0 {
+                        se_access.insert(fid, (cnt, last));
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. MediaVault 側のタグを作成・マッピング
     let mut se_to_mv_tag: HashMap<i64, i64> = HashMap::new();
     let mut tags_created = 0usize;
     let mut color_idx = 0usize;
@@ -204,19 +250,25 @@ pub fn import_from_scene_explorer(
         }
     }
 
-    // 6. MediaVault 側の動画一覧を高速照合用マップに変換
+    // 7. MediaVault 側の動画一覧を3段階照合用マップに変換
     //    優先1: 正規化フルパス一致
-    //    優先2: (ファイル名小文字, サイズ) 一致（フォルダ移動済み対応）
+    //    優先2: (ファイル名小文字, サイズ) 一致
+    //    優先3: ファイル名小文字のユニーク一致（同名ファイルが1件のみのとき）
     let mv_videos = db.list_videos_for_matching()?;
     let mut path_to_mv_id: HashMap<String, i64> = HashMap::with_capacity(mv_videos.len());
     let mut name_size_to_mv_id: HashMap<(String, i64), i64> =
         HashMap::with_capacity(mv_videos.len());
+    let mut name_counts: HashMap<String, usize> = HashMap::with_capacity(mv_videos.len());
+    let mut name_to_mv_id: HashMap<String, i64> = HashMap::with_capacity(mv_videos.len());
 
     for (mv_id, mv_path, mv_filename, mv_size, _play_count) in mv_videos {
         path_to_mv_id.insert(normalize_path_key(&mv_path), mv_id);
+        let lower_name = mv_filename.to_lowercase();
         if mv_size > 0 {
-            name_size_to_mv_id.insert((mv_filename.to_lowercase(), mv_size), mv_id);
+            name_size_to_mv_id.insert((lower_name.clone(), mv_size), mv_id);
         }
+        *name_counts.entry(lower_name.clone()).or_insert(0) += 1;
+        name_to_mv_id.insert(lower_name, mv_id);
     }
 
     let mut pairs_to_insert: Vec<(i64, i64)> = Vec::new();
@@ -224,21 +276,27 @@ pub fn import_from_scene_explorer(
     let mut matched_mv_ids: HashSet<i64> = HashSet::new();
     let mut unmatched_videos = 0usize;
 
-    for (se_fid, (se_path, se_name, se_size, se_opencount, se_lastaccess)) in &se_files {
+    for (se_fid, (se_path, se_name, se_size)) in &se_files {
         let has_tags = se_tagged.contains_key(se_fid);
-        let has_plays = import_play_counts && *se_opencount > 0;
-        if !has_tags && !has_plays {
+        let access_info = se_access.get(se_fid).copied();
+        if !has_tags && access_info.is_none() {
             continue;
         }
 
+        let lower_name = se_name.to_lowercase();
         let mv_id_opt = path_to_mv_id
             .get(&normalize_path_key(se_path))
             .copied()
             .or_else(|| {
                 if *se_size > 0 {
-                    name_size_to_mv_id
-                        .get(&(se_name.to_lowercase(), *se_size))
-                        .copied()
+                    name_size_to_mv_id.get(&(lower_name.clone(), *se_size)).copied()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                if name_counts.get(&lower_name).copied() == Some(1) {
+                    name_to_mv_id.get(&lower_name).copied()
                 } else {
                     None
                 }
@@ -253,8 +311,8 @@ pub fn import_from_scene_explorer(
                     }
                 }
             }
-            if has_plays {
-                play_count_updates.push((mv_id, *se_opencount, *se_lastaccess));
+            if let Some((cnt, last)) = access_info {
+                play_count_updates.push((mv_id, cnt, last));
             }
         } else {
             unmatched_videos += 1;
@@ -269,6 +327,8 @@ pub fn import_from_scene_explorer(
     };
 
     Ok(SceneExplorerImportResult {
+        se_files_count: se_files.len(),
+        se_tagged_links_count,
         tags_found: se_tags.len(),
         tags_created,
         matched_videos: matched_mv_ids.len(),

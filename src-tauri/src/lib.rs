@@ -67,7 +67,7 @@ fn add_folder(
 ) -> Result<FolderItem, String> {
     let folder = state.db.add_folder(&path)?;
     if auto_scan {
-        let _ = start_scan_internal(app, &state, Some(vec![path]));
+        let _ = start_scan_internal(app, &state, Some(vec![path.clone()]), Some(path));
     }
     Ok(folder)
 }
@@ -85,6 +85,7 @@ fn start_scan_internal(
     app: AppHandle,
     state: &AppState,
     specific_folders: Option<Vec<String>>,
+    priority_folder: Option<String>,
 ) -> Result<bool, String> {
     if state
         .scanning
@@ -94,7 +95,7 @@ fn start_scan_internal(
         return Ok(false);
     }
 
-    let folders = match specific_folders {
+    let mut folders = match specific_folders {
         Some(f) => f,
         None => state
             .db
@@ -104,21 +105,54 @@ fn start_scan_internal(
             .collect(),
     };
 
+    // 表示中の優先フォルダがあれば走査順も先頭に移動
+    if let Some(ref pf) = priority_folder {
+        if let Some(pos) = folders.iter().position(|f| f == pf) {
+            let item = folders.remove(pos);
+            folders.insert(0, item);
+        }
+    }
+
     let db = state.db.clone();
     let thumb_dir = state.thumb_dir.clone();
     let flag = state.scanning.clone();
     let cancel = state.cancel_scan.clone();
 
     std::thread::spawn(move || {
-        scanner::run_scan(app, db, thumb_dir, folders, flag, cancel);
+        scanner::run_scan(app, db, thumb_dir, folders, priority_folder, flag, cancel);
     });
 
     Ok(true)
 }
 
 #[tauri::command]
-fn scan_all_folders(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
-    start_scan_internal(app, &state, None)
+fn scan_all_folders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    priority_folder: Option<String>,
+) -> Result<bool, String> {
+    start_scan_internal(app, &state, None, priority_folder)
+}
+
+#[tauri::command]
+fn start_duplicate_analysis(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    if state
+        .scanning
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let db = state.db.clone();
+    let flag = state.scanning.clone();
+    let cancel = state.cancel_scan.clone();
+
+    std::thread::spawn(move || {
+        scanner::run_duplicate_analysis(app, db, flag, cancel);
+    });
+
+    Ok(true)
 }
 
 #[tauri::command]
@@ -361,6 +395,48 @@ async fn open_player_window(
     }
 
     Ok(payload)
+}
+
+#[tauri::command]
+async fn get_inline_playback_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: i64,
+) -> Result<String, String> {
+    let db = state.db.clone();
+    let transcode_dir = state.transcode_dir.clone();
+    let port = state.stream_port;
+
+    let (path_str, new_count) = tauri::async_runtime::spawn_blocking(move || {
+        let p = db
+            .get_video_path(video_id)?
+            .ok_or_else(|| "動画が見つかりません".to_string())?;
+        let cnt = db.increment_play_count(video_id).unwrap_or(0);
+        Ok::<(String, i64), String>((p, cnt))
+    })
+    .await
+    .map_err(|e| format!("再生URL取得エラー: {e}"))??;
+
+    if new_count > 0 {
+        let _ = app.emit("play-count-updated", (video_id, new_count));
+    }
+
+    if is_web_native_video(&path_str) {
+        Ok(format!("http://127.0.0.1:{port}/video/{video_id}"))
+    } else {
+        let cached = transcode_dir.join(format!("{video_id}.mp4"));
+        if cached.exists() {
+            Ok(format!("http://127.0.0.1:{port}/transcoded/{video_id}.mp4"))
+        } else {
+            // 非対応形式はオンザフライで変換して返す
+            tauri::async_runtime::spawn_blocking(move || {
+                prepare_playable_mp4(video_id, Path::new(&path_str), &transcode_dir)
+            })
+            .await
+            .map_err(|e| format!("変換タスクエラー: {e}"))??;
+            Ok(format!("http://127.0.0.1:{port}/transcoded/{video_id}.mp4"))
+        }
+    }
 }
 
 #[tauri::command]
@@ -733,6 +809,7 @@ pub fn run() {
             add_folder,
             remove_folder,
             scan_all_folders,
+            start_duplicate_analysis,
             cancel_scan,
             is_scanning,
             query_videos,
@@ -747,6 +824,7 @@ pub fn run() {
             get_player_size,
             set_player_size,
             open_player_window,
+            get_inline_playback_url,
             get_current_playback,
             transcode_video_for_playback,
             set_thumbnail_from_time,
