@@ -1,4 +1,4 @@
-name: Release MediaVault (Windows EXE)
+name: Release MediaVault (Windows EXE + FFmpeg Portable ZIP)
 
 on:
   push:
@@ -33,19 +33,42 @@ jobs:
       - name: リリース EXE ビルド
         run: cargo build --release --manifest-path src-tauri/Cargo.toml
 
-      - name: 配布ファイルを整形
+      - name: FFmpeg (Windows Essentials) を取得してポータブル ZIP を作成
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist-release, portable-bundle, ffmpeg-tmp | Out-Null
+
+          # 単体アップデート用ファイル
           Copy-Item src-tauri/target/release/media-vault.exe dist-release/MediaVault.exe
+          Copy-Item src-tauri/target/release/media-vault.exe portable-bundle/MediaVault.exe
           if (Test-Path src-tauri/target/release/WebView2Loader.dll) {
             Copy-Item src-tauri/target/release/WebView2Loader.dll dist-release/WebView2Loader.dll
+            Copy-Item src-tauri/target/release/WebView2Loader.dll portable-bundle/WebView2Loader.dll
           }
+
+          # FFmpeg 公式 Windows Essentials ビルドを取得して ffmpeg.exe / ffprobe.exe を同梱
+          $ffmpegZip = "ffmpeg-tmp/ffmpeg.zip"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffmpegZip
+          Expand-Archive -Path $ffmpegZip -DestinationPath ffmpeg-tmp -Force
+
+          $ffmpegExe = Get-ChildItem -Path ffmpeg-tmp -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path ffmpeg-tmp -Filter "ffprobe.exe" -Recurse | Select-Object -First 1
+          if (-not $ffmpegExe -or -not $ffprobeExe) {
+            throw "FFmpeg バイナリの抽出に失敗しました"
+          }
+
+          Copy-Item $ffmpegExe.FullName portable-bundle/ffmpeg.exe
+          Copy-Item $ffprobeExe.FullName portable-bundle/ffprobe.exe
+
+          # オールインワン ポータブル ZIP を生成
+          Compress-Archive -Path "portable-bundle/*" -DestinationPath "dist-release/MediaVault-Windows-Portable-with-FFmpeg.zip" -Force
 
       - name: GitHub Release に公開
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
+            dist-release/MediaVault-Windows-Portable-with-FFmpeg.zip
             dist-release/MediaVault.exe
             dist-release/WebView2Loader.dll

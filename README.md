@@ -11,6 +11,11 @@ Windows 向けの高速ローカル動画メディア管理アプリ（Tauri v2 
 - **ポータブル設計**: EXE と同じフォルダの `data/` に DB・サムネイルキャッシュを保存
 - **オンライン自動アップデート**: GitHub Releases からワンクリックで EXE 自動差し替え＆再起動
 
+## ダウンロード・使い方
+1. [Releases](https://github.com/ubel600/media-vault/releases/latest) から **`MediaVault-Windows-Portable-with-FFmpeg.zip`** をダウンロードして任意のフォルダに展開します。
+2. 展開したフォルダ内の **`MediaVault.exe`** をダブルクリックして起動します（FFmpeg 同梱のため事前インストール不要です）。
+3. 次回以降のバージョンアップは、アプリ左下の「アップデート確認」からワンクリックで自動更新できます。
+
 ## 動作要件
 - Windows 10 / 11 (WebView2 標準搭載)
-- `ffmpeg` / `ffprobe`（PATH に通っていること、または EXE と同じフォルダに配置）
+- `ffmpeg` / `ffprobe`（ポータブル ZIP に同梱済み。単体 EXE のみ使う場合は PATH に通すか同じフォルダに配置してください）
