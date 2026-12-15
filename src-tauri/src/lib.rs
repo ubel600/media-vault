@@ -1,0 +1,615 @@
+mod db;
+mod duplicates;
+mod media;
+mod models;
+mod protocol;
+mod scanner;
+mod stream_server;
+mod updater;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, Size, State, WebviewUrl, WebviewWindowBuilder,
+};
+
+use crate::db::Database;
+use crate::duplicates::find_duplicate_groups;
+use crate::media::{
+    check_ffmpeg_available, generate_thumbnail_at, generate_thumbnail_from_image,
+    is_web_native_video, prepare_playable_mp4,
+};
+use crate::models::{
+    AppStats, DuplicateGroup, DuplicateSearchOptions, FolderItem, PlayVideoPayload,
+    PlayerSizeConfig, TagItem, UpdateCheckResult, UpdateConfig, VideoItem, VideoQuery,
+};
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub thumb_dir: PathBuf,
+    pub transcode_dir: PathBuf,
+    pub stream_port: u16,
+    pub scanning: Arc<AtomicBool>,
+    pub current_playback: Mutex<Option<PlayVideoPayload>>,
+}
+
+#[tauri::command]
+fn get_stats(state: State<'_, AppState>) -> Result<AppStats, String> {
+    let (total_videos, total_size, total_tags, phash_ready_count, thumb_ready_count) =
+        state.db.get_stats()?;
+    Ok(AppStats {
+        total_videos,
+        total_size,
+        total_tags,
+        phash_ready_count,
+        thumb_ready_count,
+        ffmpeg_available: check_ffmpeg_available(),
+    })
+}
+
+#[tauri::command]
+fn list_folders(state: State<'_, AppState>) -> Result<Vec<FolderItem>, String> {
+    state.db.list_folders()
+}
+
+#[tauri::command]
+fn add_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    auto_scan: bool,
+) -> Result<FolderItem, String> {
+    let folder = state.db.add_folder(&path)?;
+    if auto_scan {
+        let _ = start_scan_internal(app, &state, Some(vec![path]));
+    }
+    Ok(folder)
+}
+
+#[tauri::command]
+fn remove_folder(
+    state: State<'_, AppState>,
+    folder_id: i64,
+    remove_videos: bool,
+) -> Result<(), String> {
+    state.db.remove_folder(folder_id, remove_videos)
+}
+
+fn start_scan_internal(
+    app: AppHandle,
+    state: &AppState,
+    specific_folders: Option<Vec<String>>,
+) -> Result<bool, String> {
+    if state
+        .scanning
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let folders = match specific_folders {
+        Some(f) => f,
+        None => state
+            .db
+            .list_folders()?
+            .into_iter()
+            .map(|f| f.path)
+            .collect(),
+    };
+
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let flag = state.scanning.clone();
+
+    std::thread::spawn(move || {
+        scanner::run_scan(app, db, thumb_dir, folders, flag);
+    });
+
+    Ok(true)
+}
+
+#[tauri::command]
+fn scan_all_folders(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    start_scan_internal(app, &state, None)
+}
+
+#[tauri::command]
+fn is_scanning(state: State<'_, AppState>) -> bool {
+    state.scanning.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn query_videos(state: State<'_, AppState>, query: VideoQuery) -> Result<Vec<VideoItem>, String> {
+    state.db.query_videos(&query)
+}
+
+#[tauri::command]
+fn list_tags(state: State<'_, AppState>) -> Result<Vec<TagItem>, String> {
+    state.db.list_tags()
+}
+
+#[tauri::command]
+fn create_tag(state: State<'_, AppState>, name: String, color: String) -> Result<TagItem, String> {
+    state.db.create_tag(&name, &color)
+}
+
+#[tauri::command]
+fn update_tag(
+    state: State<'_, AppState>,
+    id: i64,
+    name: String,
+    color: String,
+) -> Result<(), String> {
+    state.db.update_tag(id, &name, &color)
+}
+
+#[tauri::command]
+fn delete_tag(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    state.db.delete_tag(id)
+}
+
+#[tauri::command]
+fn assign_tags(
+    state: State<'_, AppState>,
+    video_ids: Vec<i64>,
+    tag_ids: Vec<i64>,
+) -> Result<(), String> {
+    state.db.assign_tags_to_videos(&video_ids, &tag_ids)
+}
+
+#[tauri::command]
+fn remove_tags(
+    state: State<'_, AppState>,
+    video_ids: Vec<i64>,
+    tag_ids: Vec<i64>,
+) -> Result<(), String> {
+    state.db.remove_tags_from_videos(&video_ids, &tag_ids)
+}
+
+#[tauri::command]
+async fn find_duplicates(
+    state: State<'_, AppState>,
+    options: Option<DuplicateSearchOptions>,
+) -> Result<Vec<DuplicateGroup>, String> {
+    let db = state.db.clone();
+    let opts = options.unwrap_or(DuplicateSearchOptions {
+        min_similarity: Some(80.0),
+        use_frame_match: Some(true),
+        use_color_hist: Some(true),
+        use_sequence_match: Some(true),
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let items = db.get_all_videos_with_fingerprints()?;
+        Ok(find_duplicate_groups(items, &opts))
+    })
+    .await
+    .map_err(|e| format!("重複検出タスクエラー: {e}"))?
+}
+
+#[tauri::command]
+async fn delete_videos(
+    state: State<'_, AppState>,
+    video_ids: Vec<i64>,
+    use_trash: bool,
+    transfer_tags_to: Option<i64>,
+) -> Result<usize, String> {
+    if video_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let transcode_dir = state.transcode_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(target_id) = transfer_tags_to {
+            let _ = db.transfer_tags(&video_ids, target_id);
+        }
+
+        let mut deleted_ids = Vec::new();
+        let mut errors = Vec::new();
+
+        for id in video_ids {
+            if let Ok(Some(path_str)) = db.get_video_path(id) {
+                let p = Path::new(&path_str);
+                if p.exists() {
+                    let res = if use_trash {
+                        trash::delete(p).map_err(|e| format!("{path_str}: {e}"))
+                    } else {
+                        std::fs::remove_file(p).map_err(|e| format!("{path_str}: {e}"))
+                    };
+                    if let Err(err) = res {
+                        errors.push(err);
+                        continue;
+                    }
+                }
+                let _ = std::fs::remove_file(thumb_dir.join(format!("{id}.jpg")));
+                let _ = std::fs::remove_file(transcode_dir.join(format!("{id}.mp4")));
+                deleted_ids.push(id);
+            }
+        }
+
+        db.delete_videos_by_ids(&deleted_ids)?;
+
+        if !errors.is_empty() && deleted_ids.is_empty() {
+            return Err(errors.join("\n"));
+        }
+
+        Ok(deleted_ids.len())
+    })
+    .await
+    .map_err(|e| format!("削除タスクエラー: {e}"))?
+}
+
+#[tauri::command]
+fn get_player_size(state: State<'_, AppState>) -> PlayerSizeConfig {
+    state.db.get_player_size()
+}
+
+#[tauri::command]
+async fn set_player_size(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: PlayerSizeConfig,
+) -> Result<(), String> {
+    let clamped = PlayerSizeConfig {
+        width: config.width.clamp(360, 2560),
+        height: config.height.clamp(240, 1440),
+        always_on_top: config.always_on_top,
+    };
+    state.db.save_player_size(&clamped)?;
+
+    if let Some(win) = app.get_webview_window("player") {
+        // 固定サイズウィンドウとしてリサイズを適用
+        let _ = win.set_resizable(true);
+        let _ = win.set_size(Size::Logical(LogicalSize {
+            width: clamped.width as f64,
+            height: clamped.height as f64,
+        }));
+        let _ = win.set_resizable(false);
+        let _ = win.set_always_on_top(clamped.always_on_top);
+    }
+
+    let _ = app.emit("player-size-changed", &clamped);
+    Ok(())
+}
+
+/// Windows WebView2 では同期コマンド内でのウィンドウ生成がデッドロックするため必ず async fn にする
+#[tauri::command]
+async fn open_player_window(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: i64,
+    playlist_ids: Vec<i64>,
+) -> Result<PlayVideoPayload, String> {
+    if let Ok(new_count) = state.db.increment_play_count(video_id) {
+        let _ = app.emit("play-count-updated", (video_id, new_count));
+    }
+
+    let video = state
+        .db
+        .get_video_by_id(video_id)?
+        .ok_or_else(|| "指定された動画が見つかりません".to_string())?;
+
+    let native = is_web_native_video(&video.path);
+    let port = state.stream_port;
+    let playback_url = if native {
+        format!("http://127.0.0.1:{port}/video/{}", video.id)
+    } else {
+        // 非対応形式はキャッシュ済みがあればそれを返し、なければプレイヤー側で変換開始
+        let cached = state.transcode_dir.join(format!("{}.mp4", video.id));
+        if cached.exists() {
+            format!("http://127.0.0.1:{port}/transcoded/{}.mp4", video.id)
+        } else {
+            String::new()
+        }
+    };
+
+    let payload = PlayVideoPayload {
+        video: video.clone(),
+        playback_url: playback_url.clone(),
+        needs_transcode: !native && playback_url.is_empty(),
+        playlist_ids,
+    };
+
+    {
+        let mut guard = state.current_playback.lock().map_err(|e| e.to_string())?;
+        *guard = Some(payload.clone());
+    }
+
+    let size_cfg = state.db.get_player_size();
+    let title = format!(
+        "{} ({}×{}) — MediaVault Player",
+        video.filename, video.width, video.height
+    );
+
+    if let Some(win) = app.get_webview_window("player") {
+        let _ = win.set_title(&title);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = app.emit_to("player", "player-play", &payload);
+    } else {
+        let win = WebviewWindowBuilder::new(&app, "player", WebviewUrl::App("player.html".into()))
+            .title(&title)
+            .inner_size(size_cfg.width as f64, size_cfg.height as f64)
+            .resizable(false)
+            .maximizable(false)
+            .always_on_top(size_cfg.always_on_top)
+            .center()
+            .build()
+            .map_err(|e| format!("プレイヤーウィンドウ作成失敗: {e}"))?;
+        let _ = win.set_focus();
+    }
+
+    Ok(payload)
+}
+
+#[tauri::command]
+fn get_current_playback(state: State<'_, AppState>) -> Option<PlayVideoPayload> {
+    state
+        .current_playback
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+async fn transcode_video_for_playback(
+    state: State<'_, AppState>,
+    video_id: i64,
+) -> Result<String, String> {
+    let path_str = state
+        .db
+        .get_video_path(video_id)?
+        .ok_or_else(|| "動画が見つかりません".to_string())?;
+    let transcode_dir = state.transcode_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        prepare_playable_mp4(video_id, Path::new(&path_str), &transcode_dir)
+    })
+    .await
+    .map_err(|e| format!("変換タスクエラー: {e}"))??;
+
+    let port = state.stream_port;
+    Ok(format!("http://127.0.0.1:{port}/transcoded/{video_id}.mp4"))
+}
+
+#[tauri::command]
+async fn set_thumbnail_from_time(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: i64,
+    time_sec: f64,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_str = db
+            .get_video_path(video_id)?
+            .ok_or_else(|| "動画が見つかりません".to_string())?;
+        let thumb_path = thumb_dir.join(format!("{video_id}.jpg"));
+        generate_thumbnail_at(Path::new(&path_str), &thumb_path, time_sec)?;
+        db.mark_thumb_ready(video_id)?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("サムネイル生成エラー: {e}"))??;
+
+    let _ = app.emit("thumbnail-updated", video_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_thumbnail_from_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: i64,
+    image_path: String,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let thumb_path = thumb_dir.join(format!("{video_id}.jpg"));
+        generate_thumbnail_from_image(Path::new(&image_path), &thumb_path)?;
+        db.mark_thumb_ready(video_id)?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("サムネイル生成エラー: {e}"))??;
+
+    let _ = app.emit("thumbnail-updated", video_id);
+    Ok(())
+}
+
+#[tauri::command]
+fn reset_play_count(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: i64,
+) -> Result<(), String> {
+    state.db.reset_play_count(video_id)?;
+    let _ = app.emit("play-count-updated", (video_id, 0_i64));
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: i64,
+) -> Result<(), String> {
+    let path_str = state
+        .db
+        .get_video_path(video_id)?
+        .ok_or_else(|| "動画が見つかりません".to_string())?;
+
+    if let Ok(new_count) = state.db.increment_play_count(video_id) {
+        let _ = app.emit("play-count-updated", (video_id, new_count));
+    }
+
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &path_str])
+            .spawn()
+            .map_err(|e| format!("外部プレイヤー起動失敗: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    updater::CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+fn get_update_config(state: State<'_, AppState>) -> UpdateConfig {
+    state.db.get_update_config()
+}
+
+#[tauri::command]
+fn save_update_config(state: State<'_, AppState>, config: UpdateConfig) -> Result<(), String> {
+    state.db.save_update_config(&config)
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    state: State<'_, AppState>,
+    config_override: Option<UpdateConfig>,
+) -> Result<UpdateCheckResult, String> {
+    let cfg = config_override.unwrap_or_else(|| state.db.get_update_config());
+    tauri::async_runtime::spawn_blocking(move || updater::check_github_release(&cfg))
+        .await
+        .map_err(|e| format!("アップデート確認タスクエラー: {e}"))?
+}
+
+#[tauri::command]
+async fn apply_update_and_restart(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+) -> Result<(), String> {
+    let token = state.db.get_update_config().github_token;
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_replace_exe(&download_url, token.as_deref())
+    })
+    .await
+    .map_err(|e| format!("アップデート適用エラー: {e}"))??;
+
+    // 新しい EXE が起動したので現在のプロセスを終了
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_in_explorer(state: State<'_, AppState>, video_id: i64) -> Result<(), String> {
+    let path_str = state
+        .db
+        .get_video_path(video_id)?
+        .ok_or_else(|| "動画が見つかりません".to_string())?;
+
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .args(["/select,", &path_str])
+            .spawn()
+            .map_err(|e| format!("エクスプローラー起動失敗: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    updater::cleanup_old_binaries();
+
+    let data_root = dirs_data_root();
+    let db_path = data_root.join("mediavault.db");
+    let thumb_dir = data_root.join("thumbs");
+    let transcode_dir = data_root.join("transcoded");
+    let _ = std::fs::create_dir_all(&thumb_dir);
+    let _ = std::fs::create_dir_all(&transcode_dir);
+
+    let db = Arc::new(Database::open(&db_path).expect("SQLite データベースの初期化に失敗しました"));
+    let db_for_media = db.clone();
+    let thumb_dir_for_proto = thumb_dir.clone();
+    let transcode_dir_for_proto = transcode_dir.clone();
+
+    let stream_port = stream_server::start_stream_server(db.clone(), transcode_dir.clone());
+
+    let state = AppState {
+        db,
+        thumb_dir,
+        transcode_dir,
+        stream_port,
+        scanning: Arc::new(AtomicBool::new(false)),
+        current_playback: Mutex::new(None),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .register_uri_scheme_protocol("thumb", move |_ctx, req| {
+            protocol::handle_thumb_protocol(&thumb_dir_for_proto, req)
+        })
+        .register_uri_scheme_protocol("media", move |_ctx, req| {
+            protocol::handle_media_protocol(&db_for_media, &transcode_dir_for_proto, req)
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_stats,
+            list_folders,
+            add_folder,
+            remove_folder,
+            scan_all_folders,
+            is_scanning,
+            query_videos,
+            list_tags,
+            create_tag,
+            update_tag,
+            delete_tag,
+            assign_tags,
+            remove_tags,
+            find_duplicates,
+            delete_videos,
+            get_player_size,
+            set_player_size,
+            open_player_window,
+            get_current_playback,
+            transcode_video_for_playback,
+            set_thumbnail_from_time,
+            set_thumbnail_from_image,
+            reset_play_count,
+            get_app_version,
+            get_update_config,
+            save_update_config,
+            check_for_updates,
+            apply_update_and_restart,
+            open_external_player,
+            reveal_in_explorer,
+        ])
+        .run(tauri::generate_context!())
+        .expect("MediaVault の起動に失敗しました");
+}
+
+fn dirs_data_root() -> PathBuf {
+    // EXE と同じフォルダの data/ を優先使用（ポータブル仕様）
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let portable = exe_dir.join("data");
+            if std::fs::create_dir_all(&portable).is_ok() {
+                return portable;
+            }
+        }
+    }
+    // 書き込み不可な場所（Program Files 等）に配置された場合のみ LocalAppData へフォールバック
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local_app_data).join("MediaVault");
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("data")
+}

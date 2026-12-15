@@ -1,0 +1,924 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowDownAZ,
+  ArrowUpAZ,
+  Copy,
+  Download,
+  ExternalLink,
+  Film,
+  FolderOpen,
+  FolderPlus,
+  Image as ImageIcon,
+  Layers,
+  Monitor,
+  Play,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Tag,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  AppStats,
+  FolderItem,
+  PLAYER_SIZE_PRESETS,
+  PlayerSizeConfig,
+  ScanProgress,
+  TagItem,
+  UpdateCheckResult,
+  UpdateConfig,
+  VideoItem,
+  formatBytes,
+} from "./types";
+import { VirtualVideoGrid } from "./components/VirtualVideoGrid";
+import { TagManagerModal } from "./components/TagManagerModal";
+import { DuplicateModal } from "./components/DuplicateModal";
+import { ThumbnailModal } from "./components/ThumbnailModal";
+import { QuickTagPanel } from "./components/QuickTagPanel";
+import { UpdateModal } from "./components/UpdateModal";
+
+type SortBy = "mtime" | "name" | "size" | "duration" | "resolution" | "play_count" | "last_played" | "created";
+
+const THUMB_SIZE_LEVELS = [
+  { label: "極小", width: 150 },
+  { label: "小", width: 190 },
+  { label: "中", width: 230 },
+  { label: "大", width: 280 },
+  { label: "特大", width: 340 },
+] as const;
+
+export const App: React.FC = () => {
+  const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [tags, setTags] = useState<TagItem[]>([]);
+  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [stats, setStats] = useState<AppStats | null>(null);
+
+  // フィルタ & ソート
+  const [search, setSearch] = useState("");
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+  const [tagMode, setTagMode] = useState<"and" | "or">("and");
+  const [untaggedOnly, setUntaggedOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<SortBy>("mtime");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [thumbLevel, setThumbLevel] = useState<number>(() => {
+    const saved = Number(localStorage.getItem("mv_thumb_level"));
+    return Number.isInteger(saved) && saved >= 0 && saved < THUMB_SIZE_LEVELS.length
+      ? saved
+      : 2;
+  });
+  const cardWidth = THUMB_SIZE_LEVELS[thumbLevel].width;
+
+  // 選択状態
+  const [selectedVideoIds, setSelectedVideoIds] = useState<Set<number>>(new Set());
+  const lastSelectedIndexRef = useRef<number | null>(null);
+
+  // モーダル・メニュー
+  const [showTagModal, setShowTagModal] = useState(false);
+  const [tagModalTargetIds, setTagModalTargetIds] = useState<number[]>([]);
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
+  const [thumbModalVideo, setThumbModalVideo] = useState<VideoItem | null>(null);
+  const [confirmRemoveFolder, setConfirmRemoveFolder] = useState<FolderItem | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.0.0");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [thumbVersions, setThumbVersions] = useState<Record<number, number>>({});
+  const [showQuickTagPanel, setShowQuickTagPanel] = useState<boolean>(() => {
+    const saved = localStorage.getItem("mv_show_quick_tag");
+    return saved === null ? true : saved === "1";
+  });
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    video: VideoItem;
+  } | null>(null);
+
+  // スキャン進捗
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [scanning, setScanning] = useState(false);
+
+  // プレイヤー固定サイズ設定
+  const [playerSize, setPlayerSize] = useState<PlayerSizeConfig>({
+    width: 960,
+    height: 540,
+    alwaysOnTop: false,
+  });
+
+  const tagsMap = useMemo(() => {
+    const map = new Map<number, TagItem>();
+    for (const t of tags) map.set(t.id, t);
+    return map;
+  }, [tags]);
+
+  const selectedVideos = useMemo(
+    () => videos.filter((v) => selectedVideoIds.has(v.id)),
+    [videos, selectedVideoIds]
+  );
+
+  const toggleQuickTagPanel = () => {
+    setShowQuickTagPanel((prev) => {
+      const next = !prev;
+      localStorage.setItem("mv_show_quick_tag", next ? "1" : "0");
+      return next;
+    });
+  };
+
+  const loadMetadata = useCallback(async () => {
+    const [f, t, s] = await Promise.all([
+      invoke<FolderItem[]>("list_folders"),
+      invoke<TagItem[]>("list_tags"),
+      invoke<AppStats>("get_stats"),
+    ]);
+    setFolders(f);
+    setTags(t);
+    setStats(s);
+  }, []);
+
+  const loadVideos = useCallback(async () => {
+    const list = await invoke<VideoItem[]>("query_videos", {
+      query: {
+        search: search || undefined,
+        tagIds: selectedTagIds.length > 0 ? selectedTagIds : undefined,
+        tagMode,
+        untaggedOnly,
+        folderPath: selectedFolder || undefined,
+        sortBy,
+        sortDir,
+      },
+    });
+    setVideos(list);
+  }, [search, selectedTagIds, tagMode, untaggedOnly, selectedFolder, sortBy, sortDir]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadMetadata(), loadVideos()]);
+  }, [loadMetadata, loadVideos]);
+
+  useEffect(() => {
+    loadMetadata();
+    invoke<PlayerSizeConfig>("get_player_size").then(setPlayerSize);
+    invoke<boolean>("is_scanning").then(setScanning);
+    invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
+    // リポジトリ設定済みかつ自動チェックONならバックグラウンドで確認
+    invoke<UpdateConfig>("get_update_config")
+      .then((cfg) => {
+        if (cfg.autoCheck && cfg.githubRepo && cfg.githubRepo.includes("/")) {
+          invoke<UpdateCheckResult>("check_for_updates", { configOverride: null })
+            .then(setUpdateInfo)
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [loadMetadata]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadVideos();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [loadVideos]);
+
+  // スキャン進捗とプレイヤーサイズ変更イベントを購読
+  useEffect(() => {
+    let lastRefreshAt = 0;
+    const unlistenScan = listen<ScanProgress>("scan-progress", (event) => {
+      const p = event.payload;
+      setScanProgress(p);
+      setScanning(!p.done);
+      const now = Date.now();
+      if (p.done || now - lastRefreshAt > 1200) {
+        lastRefreshAt = now;
+        refreshAll();
+      }
+    });
+
+    const unlistenSize = listen<PlayerSizeConfig>("player-size-changed", (event) => {
+      setPlayerSize(event.payload);
+    });
+
+    const unlistenThumb = listen<number>("thumbnail-updated", (event) => {
+      const vid = event.payload;
+      setThumbVersions((prev) => ({ ...prev, [vid]: Date.now() }));
+      setVideos((prev) =>
+        prev.map((v) => (v.id === vid ? { ...v, thumbReady: true } : v))
+      );
+    });
+
+    const unlistenPlayCount = listen<[number, number]>("play-count-updated", (event) => {
+      const [vid, newCount] = event.payload;
+      setVideos((prev) =>
+        prev.map((v) => (v.id === vid ? { ...v, playCount: newCount } : v))
+      );
+    });
+
+    return () => {
+      unlistenScan.then((f) => f());
+      unlistenSize.then((f) => f());
+      unlistenThumb.then((f) => f());
+      unlistenPlayCount.then((f) => f());
+    };
+  }, [refreshAll]);
+
+  // コンテキストメニュー外クリックで閉じる
+  useEffect(() => {
+    const close = () => setContextMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, []);
+
+  const handleAddFolder = async () => {
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      title: "動画が入っているフォルダを選択",
+    });
+    if (typeof selected === "string" && selected) {
+      await invoke("add_folder", { path: selected, autoScan: true });
+      setScanning(true);
+      await loadMetadata();
+    }
+  };
+
+  const handleScanAll = async () => {
+    const started = await invoke<boolean>("scan_all_folders");
+    if (started) setScanning(true);
+  };
+
+  const handleRemoveFolder = async (folderId: number, folderPath: string) => {
+    await invoke("remove_folder", { folderId, removeVideos: true });
+    if (selectedFolder === folderPath) setSelectedFolder(null);
+    await refreshAll();
+  };
+
+  const handleToggleFilterTag = (tagId: number) => {
+    setUntaggedOnly(false);
+    setSelectedTagIds((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
+    );
+  };
+
+  const handleSelectVideo = useCallback(
+    (video: VideoItem, event: React.MouseEvent) => {
+      const idx = videos.findIndex((v) => v.id === video.id);
+      setSelectedVideoIds((prev) => {
+        const next = new Set(prev);
+        if (event.shiftKey && lastSelectedIndexRef.current !== null && idx !== -1) {
+          const start = Math.min(lastSelectedIndexRef.current, idx);
+          const end = Math.max(lastSelectedIndexRef.current, idx);
+          for (let i = start; i <= end; i++) {
+            next.add(videos[i].id);
+          }
+        } else if (event.ctrlKey || event.metaKey) {
+          if (next.has(video.id)) next.delete(video.id);
+          else next.add(video.id);
+          lastSelectedIndexRef.current = idx;
+        } else {
+          next.clear();
+          next.add(video.id);
+          lastSelectedIndexRef.current = idx;
+        }
+        return next;
+      });
+    },
+    [videos]
+  );
+
+  const handlePlayVideo = useCallback(
+    async (video: VideoItem) => {
+      const playlistIds = videos.map((v) => v.id);
+      await invoke("open_player_window", {
+        videoId: video.id,
+        playlistIds,
+      });
+    },
+    [videos]
+  );
+
+  const handleDeleteSelected = async () => {
+    if (selectedVideoIds.size === 0) return;
+    await invoke("delete_videos", {
+      videoIds: Array.from(selectedVideoIds),
+      useTrash: true,
+      transferTagsTo: null,
+    });
+    setSelectedVideoIds(new Set());
+    await refreshAll();
+  };
+
+  const handleUpdatePlayerSize = async (next: PlayerSizeConfig) => {
+    setPlayerSize(next);
+    await invoke("set_player_size", { config: next });
+  };
+
+  return (
+    <div className="app-shell">
+      {/* 左サイドバー */}
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <div className="brand-icon">
+            <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
+          </div>
+          <div>
+            <div className="brand-title">MediaVault</div>
+            <div className="brand-sub">高速ローカル動画管理</div>
+          </div>
+        </div>
+
+        <div className="sidebar-scroll">
+          {/* アクション */}
+          <div className="sidebar-section">
+            <button className="btn btn-primary" onClick={handleAddFolder}>
+              <FolderPlus size={14} /> フォルダを追加
+            </button>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className="btn"
+                style={{ flex: 1 }}
+                onClick={handleScanAll}
+                disabled={scanning || folders.length === 0}
+              >
+                <RefreshCw size={13} /> {scanning ? "スキャン中" : "再スキャン"}
+              </button>
+              <button
+                className="btn"
+                style={{ flex: 1 }}
+                onClick={() => setShowDuplicateModal(true)}
+                title="解像度違いでも同じ内容の重複動画を検出"
+              >
+                <Copy size={13} /> 重複検出
+              </button>
+            </div>
+          </div>
+
+          {/* フォルダ一覧 */}
+          <div className="sidebar-section">
+            <div className="section-header">
+              <span>フォルダ</span>
+            </div>
+            <div
+              className={`nav-item ${selectedFolder === null ? "active" : ""}`}
+              onClick={() => setSelectedFolder(null)}
+            >
+              <Layers size={14} />
+              <span className="nav-item-label">すべての動画</span>
+              <span className="nav-count">{stats?.totalVideos ?? 0}</span>
+            </div>
+            {folders.map((folder) => {
+              const name = folder.path.split(/[\\/]/).filter(Boolean).pop() || folder.path;
+              return (
+                <div
+                  key={folder.id}
+                  className={`nav-item ${selectedFolder === folder.path ? "active" : ""}`}
+                  onClick={() => setSelectedFolder(folder.path)}
+                  title={folder.path}
+                >
+                  <FolderOpen size={14} />
+                  <span className="nav-item-label">{name}</span>
+                  <span className="nav-count">{folder.videoCount}</span>
+                  <button
+                    className="btn-icon"
+                    title="監視フォルダから外す（実ファイルは消えません）"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmRemoveFolder(folder);
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* タグ一覧 */}
+          <div className="sidebar-section">
+            <div className="section-header">
+              <span>タグ ({tags.length})</span>
+              <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                {selectedTagIds.length > 1 && (
+                  <button
+                    className="btn btn-sm"
+                    style={{ padding: "1px 5px", fontSize: 10 }}
+                    onClick={() => setTagMode((m) => (m === "and" ? "or" : "and"))}
+                    title="複数タグの絞り込み条件を切替"
+                  >
+                    {tagMode.toUpperCase()}
+                  </button>
+                )}
+                <button
+                  className="btn-icon"
+                  title="タグを管理・作成"
+                  onClick={() => {
+                    setTagModalTargetIds([]);
+                    setShowTagModal(true);
+                  }}
+                >
+                  <SlidersHorizontal size={12} />
+                </button>
+              </div>
+            </div>
+
+            <div
+              className={`nav-item ${untaggedOnly ? "active" : ""}`}
+              onClick={() => {
+                setSelectedTagIds([]);
+                setUntaggedOnly((v) => !v);
+              }}
+            >
+              <Tag size={13} />
+              <span className="nav-item-label">タグ未設定のみ</span>
+            </div>
+
+            {tags.map((tag) => {
+              const active = selectedTagIds.includes(tag.id);
+              return (
+                <div
+                  key={tag.id}
+                  className={`nav-item ${active ? "active" : ""}`}
+                  onClick={() => handleToggleFilterTag(tag.id)}
+                >
+                  <span className="tag-dot" style={{ background: tag.color }} />
+                  <span className="nav-item-label">{tag.name}</span>
+                  <span className="nav-count">{tag.count}</span>
+                </div>
+              );
+            })}
+
+            {(selectedTagIds.length > 0 || untaggedOnly) && (
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  setSelectedTagIds([]);
+                  setUntaggedOnly(false);
+                }}
+              >
+                タグ絞り込みをクリア
+              </button>
+            )}
+          </div>
+
+          {/* プレイヤー固定サイズ設定 */}
+          <div className="sidebar-section">
+            <div className="section-header">
+              <span>再生ウィンドウ固定サイズ</span>
+              <Monitor size={12} />
+            </div>
+            <select
+              className="select"
+              value={`${playerSize.width}x${playerSize.height}`}
+              onChange={(e) => {
+                const [w, h] = e.target.value.split("x").map(Number);
+                if (w && h) {
+                  handleUpdatePlayerSize({ ...playerSize, width: w, height: h });
+                }
+              }}
+            >
+              {PLAYER_SIZE_PRESETS.map((p) => (
+                <option key={p.label} value={`${p.width}x${p.height}`}>
+                  {p.label}
+                </option>
+              ))}
+              {!PLAYER_SIZE_PRESETS.some(
+                (p) => p.width === playerSize.width && p.height === playerSize.height
+              ) && (
+                <option value={`${playerSize.width}x${playerSize.height}`}>
+                  カスタム ({playerSize.width}×{playerSize.height})
+                </option>
+              )}
+            </select>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 11,
+                color: "var(--text-secondary)",
+                cursor: "pointer",
+                padding: "2px 4px",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={playerSize.alwaysOnTop}
+                onChange={(e) =>
+                  handleUpdatePlayerSize({
+                    ...playerSize,
+                    alwaysOnTop: e.target.checked,
+                  })
+                }
+              />
+              再生ウィンドウを常に最前面
+            </label>
+          </div>
+
+          {/* オンラインアップデート */}
+          <div className="sidebar-section" style={{ marginTop: "auto", paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+            <button
+              className={`btn ${updateInfo?.updateAvailable ? "btn-primary" : ""}`}
+              onClick={() => setShowUpdateModal(true)}
+            >
+              <Download size={13} />
+              {updateInfo?.updateAvailable
+                ? `更新あり (${updateInfo.latestVersion})`
+                : `アップデート確認 (v${appVersion})`}
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* メインエリア */}
+      <main className="main-area">
+        <header className="toolbar">
+          <div className="search-box">
+            <Search size={14} />
+            <input
+              className="input search-input"
+              placeholder="ファイル名・パスで高速検索..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <select
+            className="select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as SortBy)}
+          >
+            <option value="mtime">更新日時順</option>
+            <option value="play_count">再生回数順</option>
+            <option value="last_played">最終再生日時順</option>
+            <option value="name">ファイル名順</option>
+            <option value="size">ファイル容量順</option>
+            <option value="duration">再生時間順</option>
+            <option value="resolution">解像度順</option>
+            <option value="created">登録日時順</option>
+          </select>
+
+          <button
+            className="btn"
+            onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
+            title="昇順 / 降順を切替"
+          >
+            {sortDir === "desc" ? <ArrowDownAZ size={14} /> : <ArrowUpAZ size={14} />}
+            {sortDir === "desc" ? "降順" : "昇順"}
+          </button>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              marginLeft: "auto",
+              fontSize: 11,
+              color: "var(--text-muted)",
+            }}
+          >
+            <span style={{ marginRight: 2 }}>サイズ</span>
+            {THUMB_SIZE_LEVELS.map((lv, idx) => (
+              <button
+                key={lv.label}
+                className={`btn btn-sm ${thumbLevel === idx ? "btn-primary" : ""}`}
+                style={{ padding: "3px 7px", minWidth: 32 }}
+                onClick={() => {
+                  setThumbLevel(idx);
+                  localStorage.setItem("mv_thumb_level", String(idx));
+                }}
+              >
+                {lv.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            className={`btn btn-sm ${showQuickTagPanel ? "btn-primary" : ""}`}
+            onClick={toggleQuickTagPanel}
+            title="右側のクイックタグ付与パネルを表示/非表示"
+          >
+            <Tag size={13} /> タグ付与パネル
+          </button>
+        </header>
+
+        {/* 複数選択ツールバー */}
+        {selectedVideoIds.size > 0 && (
+          <div className="selection-bar">
+            <strong>{selectedVideoIds.size}件を選択中</strong>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                setTagModalTargetIds(Array.from(selectedVideoIds));
+                setShowTagModal(true);
+              }}
+            >
+              <Tag size={12} /> タグを付与 / 解除
+            </button>
+            <button
+              className="btn btn-sm btn-danger"
+              onClick={handleDeleteSelected}
+            >
+              <Trash2 size={12} /> ゴミ箱へ移動
+            </button>
+            <button
+              className="btn btn-sm"
+              style={{ marginLeft: "auto" }}
+              onClick={() => setSelectedVideoIds(new Set())}
+            >
+              選択解除
+            </button>
+          </div>
+        )}
+
+        {/* 動画一覧（仮想スクロール） */}
+        {videos.length === 0 ? (
+          <div className="empty-state">
+            <Film size={44} color="#475569" />
+            <div style={{ fontSize: 16, fontWeight: 700, color: "var(--text-primary)" }}>
+              {folders.length === 0
+                ? "動画フォルダを追加して始めましょう"
+                : "条件に一致する動画がありません"}
+            </div>
+            <div style={{ maxWidth: 420, lineHeight: 1.6 }}>
+              {folders.length === 0
+                ? "左上の「フォルダを追加」から動画フォルダを選ぶと、サムネイル生成と重複検知用の映像指紋（dHash）を並列で高速作成します。"
+                : "検索キーワードやタグ絞り込み条件を変更してみてください。"}
+            </div>
+            {folders.length === 0 && (
+              <button className="btn btn-primary" onClick={handleAddFolder}>
+                <FolderPlus size={14} /> フォルダを追加
+              </button>
+            )}
+          </div>
+        ) : (
+          <VirtualVideoGrid
+            videos={videos}
+            tagsMap={tagsMap}
+            thumbVersions={thumbVersions}
+            cardWidth={cardWidth}
+            selectedIds={selectedVideoIds}
+            onSelect={handleSelectVideo}
+            onPlay={handlePlayVideo}
+            onContextMenu={(video, e) => {
+              if (!selectedVideoIds.has(video.id)) {
+                setSelectedVideoIds(new Set([video.id]));
+              }
+              setContextMenu({ x: e.clientX, y: e.clientY, video });
+            }}
+          />
+        )}
+
+        {/* ステータスバー */}
+        <footer className="status-bar">
+          <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
+            <span>
+              表示: <strong>{videos.length}</strong> / 全{" "}
+              <strong>{stats?.totalVideos ?? 0}</strong> 本
+            </span>
+            <span>合計容量: {formatBytes(stats?.totalSize ?? 0)}</span>
+            <span>
+              重複指紋済: {stats?.phashReadyCount ?? 0} / {stats?.totalVideos ?? 0}
+            </span>
+            {stats && !stats.ffmpegAvailable && (
+              <span style={{ color: "#f87171" }}>
+                ⚠ FFmpeg が見つかりません（サムネ・重複検知に必要）
+              </span>
+            )}
+          </div>
+
+          {scanProgress && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span>{scanProgress.message}</span>
+              {!scanProgress.done && scanProgress.total > 0 && (
+                <div className="progress-track">
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round((scanProgress.current / scanProgress.total) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </footer>
+      </main>
+
+      {/* 右側 クイックタグ付与パネル */}
+      {showQuickTagPanel && (
+        <QuickTagPanel
+          tags={tags}
+          selectedVideos={selectedVideos}
+          thumbVersions={thumbVersions}
+          onClose={toggleQuickTagPanel}
+          onChanged={refreshAll}
+        />
+      )}
+
+      {/* コンテキストメニュー */}
+      {contextMenu && (
+        <div
+          className="context-menu"
+          style={{
+            left: Math.min(contextMenu.x, window.innerWidth - 210),
+            top: Math.min(contextMenu.y, window.innerHeight - 200),
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="context-item"
+            onClick={() => {
+              handlePlayVideo(contextMenu.video);
+              setContextMenu(null);
+            }}
+          >
+            <Play size={14} /> 固定サイズ別ウィンドウで再生
+          </div>
+          <div
+            className="context-item"
+            onClick={() => {
+              const ids =
+                selectedVideoIds.size > 0
+                  ? Array.from(selectedVideoIds)
+                  : [contextMenu.video.id];
+              setTagModalTargetIds(ids);
+              setShowTagModal(true);
+              setContextMenu(null);
+            }}
+          >
+            <Tag size={14} /> タグを付与 / 解除
+          </div>
+          <div
+            className="context-item"
+            onClick={() => {
+              setThumbModalVideo(contextMenu.video);
+              setContextMenu(null);
+            }}
+          >
+            <ImageIcon size={14} /> サムネイルを差し替え...
+          </div>
+          {contextMenu.video.playCount > 0 && (
+            <div
+              className="context-item"
+              onClick={() => {
+                invoke("reset_play_count", { videoId: contextMenu.video.id });
+                setContextMenu(null);
+              }}
+            >
+              <RefreshCw size={14} /> 再生回数をリセット ({contextMenu.video.playCount}回)
+            </div>
+          )}
+          <div
+            className="context-item"
+            onClick={() => {
+              invoke("open_external_player", { videoId: contextMenu.video.id });
+              setContextMenu(null);
+            }}
+          >
+            <ExternalLink size={14} /> 外部プレイヤーで開く
+          </div>
+          <div
+            className="context-item"
+            onClick={() => {
+              invoke("reveal_in_explorer", { videoId: contextMenu.video.id });
+              setContextMenu(null);
+            }}
+          >
+            <FolderOpen size={14} /> エクスプローラーで表示
+          </div>
+          <div
+            className="context-item danger"
+            onClick={async () => {
+              const ids =
+                selectedVideoIds.size > 0
+                  ? Array.from(selectedVideoIds)
+                  : [contextMenu.video.id];
+              setContextMenu(null);
+              await invoke("delete_videos", {
+                videoIds: ids,
+                useTrash: true,
+                transferTagsTo: null,
+              });
+              setSelectedVideoIds(new Set());
+              await refreshAll();
+            }}
+          >
+            <Trash2 size={14} /> ゴミ箱へ移動 ({selectedVideoIds.size || 1}件)
+          </div>
+        </div>
+      )}
+
+      {/* タグ管理モーダル */}
+      {showTagModal && (
+        <TagManagerModal
+          tags={tags}
+          targetVideoIds={tagModalTargetIds}
+          onClose={() => setShowTagModal(false)}
+          onChanged={refreshAll}
+        />
+      )}
+
+      {/* 重複動画検出・削除モーダル */}
+      {showDuplicateModal && (
+        <DuplicateModal
+          onClose={() => setShowDuplicateModal(false)}
+          onPlay={handlePlayVideo}
+          onDeleted={refreshAll}
+          onStartScan={handleScanAll}
+        />
+      )}
+
+      {/* フォルダ削除の確認ダイアログ */}
+      {confirmRemoveFolder && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setConfirmRemoveFolder(null)}
+        >
+          <div
+            className="modal-panel modal-panel-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="modal-title">
+                <FolderOpen size={16} />
+                監視フォルダの削除確認
+              </div>
+              <button
+                className="btn-icon"
+                onClick={() => setConfirmRemoveFolder(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div style={{ lineHeight: 1.6 }}>
+                以下のフォルダを監視対象から削除しますか？
+              </div>
+              <div
+                style={{
+                  padding: "8px 10px",
+                  background: "var(--bg-panel)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  fontSize: 12,
+                  wordBreak: "break-all",
+                }}
+              >
+                <strong>{confirmRemoveFolder.path}</strong>
+                <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+                  登録動画数: {confirmRemoveFolder.videoCount}件
+                </div>
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                ※アプリ内の登録一覧とタグ紐付けのみ削除されます。PC 上の動画ファイル本体は削除されません。
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn"
+                onClick={() => setConfirmRemoveFolder(null)}
+              >
+                キャンセル
+              </button>
+              <button
+                className="btn btn-danger"
+                onClick={async () => {
+                  const target = confirmRemoveFolder;
+                  setConfirmRemoveFolder(null);
+                  await handleRemoveFolder(target.id, target.path);
+                }}
+              >
+                <Trash2 size={14} /> 監視から削除する
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* サムネイル差し替えモーダル */}
+      {thumbModalVideo && (
+        <ThumbnailModal
+          video={thumbModalVideo}
+          initialVersion={thumbVersions[thumbModalVideo.id]}
+          onClose={() => setThumbModalVideo(null)}
+          onUpdated={(vid) =>
+            setThumbVersions((prev) => ({ ...prev, [vid]: Date.now() }))
+          }
+        />
+      )}
+
+      {/* オンラインアップデートモーダル */}
+      {showUpdateModal && (
+        <UpdateModal
+          currentVersion={appVersion}
+          initialResult={updateInfo}
+          onClose={() => setShowUpdateModal(false)}
+          onChecked={setUpdateInfo}
+        />
+      )}
+    </div>
+  );
+};

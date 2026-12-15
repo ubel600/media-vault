@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-release/
+release/
+src-tauri/target/
+*.old
+*.new
