@@ -13,18 +13,36 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
   onClose,
   onImported,
 }) => {
-  const [dbPath, setDbPath] = useState("");
-  const [scexdPath, setScexdPath] = useState("");
+  const [dbPath, setDbPath] = useState(
+    () => localStorage.getItem("mv_se_db_path") ?? ""
+  );
+  const [scexdPath, setScexdPath] = useState(
+    () => localStorage.getItem("mv_se_scexd_path") ?? ""
+  );
   const [importPlayCounts, setImportPlayCounts] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SceneExplorerImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const updateDbPath = (val: string) => {
+    setDbPath(val);
+    localStorage.setItem("mv_se_db_path", val);
+  };
+
+  const updateScexdPath = (val: string) => {
+    setScexdPath(val);
+    localStorage.setItem("mv_se_scexd_path", val);
+  };
+
   useEffect(() => {
+    const savedDb = localStorage.getItem("mv_se_db_path");
+    const savedDoc = localStorage.getItem("mv_se_scexd_path");
+    if (savedDb && savedDoc) return;
+
     invoke<SceneExplorerPaths>("detect_scene_explorer_paths")
       .then((p) => {
-        if (p.dbPath) setDbPath(p.dbPath);
-        if (p.scexdPath) setScexdPath(p.scexdPath);
+        if (!savedDb && p.dbPath) updateDbPath(p.dbPath);
+        if (!savedDoc && p.scexdPath) updateScexdPath(p.scexdPath);
       })
       .catch(() => {});
   }, []);
@@ -36,7 +54,7 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
       filters: [{ name: "SQLite DB", extensions: ["sqlite3", "db", "sqlite"] }],
     });
     if (typeof selected === "string" && selected) {
-      setDbPath(selected);
+      updateDbPath(selected);
     }
   };
 
@@ -47,7 +65,7 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
       filters: [{ name: "SceneExplorer Document", extensions: ["scexd"] }],
     });
     if (typeof selected === "string" && selected) {
-      setScexdPath(selected);
+      updateScexdPath(selected);
     }
   };
 
@@ -110,7 +128,7 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
                 style={{ flex: 1 }}
                 placeholder="例: ...\AppData\Local\Ambiesoft\SceneExplorer\db.sqlite3"
                 value={dbPath}
-                onChange={(e) => setDbPath(e.target.value)}
+                onChange={(e) => updateDbPath(e.target.value)}
                 disabled={busy}
               />
               <button className="btn" onClick={pickDbFile} disabled={busy}>
@@ -129,7 +147,7 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
                 style={{ flex: 1 }}
                 placeholder="例: ...\Documents\SceneExplorer\default.scexd"
                 value={scexdPath}
-                onChange={(e) => setScexdPath(e.target.value)}
+                onChange={(e) => updateScexdPath(e.target.value)}
                 disabled={busy}
               />
               <button className="btn" onClick={pickScexdFile} disabled={busy}>

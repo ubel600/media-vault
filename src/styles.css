@@ -179,10 +179,12 @@ body,
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 6px;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 5px;
   cursor: pointer;
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--text-secondary);
   transition: background 0.12s, color 0.12s;
   border: 1px solid transparent;
@@ -207,10 +209,10 @@ body,
 }
 
 .nav-count {
-  font-size: 11px;
+  font-size: 10px;
   color: var(--text-muted);
   background: rgba(255, 255, 255, 0.05);
-  padding: 1px 6px;
+  padding: 0 5px;
   border-radius: 10px;
 }
 
@@ -491,6 +493,23 @@ body,
   height: 100%;
   object-fit: contain;
   background: #000;
+  display: block;
+}
+
+.thumb-strip-5 {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+  background: #05070b;
+}
+
+.thumb-strip-5 img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #05070b;
   display: block;
 }
 
@@ -1012,13 +1031,13 @@ body,
 .quick-tag-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 5px;
+  padding: 4px 8px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--bg-card);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 11px;
   cursor: pointer;
   transition: background 0.1s, border-color 0.1s, transform 0.08s;
   max-width: 100%;
@@ -1051,4 +1070,40 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.quick-player-box {
+  border-top: 1px solid var(--border);
+  background: #090c12;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.quick-player-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.quick-player-stage {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.quick-player-video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  display: block;
 }

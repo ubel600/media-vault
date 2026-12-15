@@ -484,6 +484,17 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
+    pub fn get_video_path_and_duration(&self, id: i64) -> Result<Option<(String, i64)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT path, duration_ms FROM videos WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
     pub fn mark_thumb_ready(&self, id: i64) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(

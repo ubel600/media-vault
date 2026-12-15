@@ -276,6 +276,9 @@ async fn delete_videos(
                     }
                 }
                 let _ = std::fs::remove_file(thumb_dir.join(format!("{id}.jpg")));
+                for slot in 0..5 {
+                    let _ = std::fs::remove_file(thumb_dir.join(format!("m_{id}_{slot}.jpg")));
+                }
                 let _ = std::fs::remove_file(transcode_dir.join(format!("{id}.mp4")));
                 deleted_ids.push(id);
             }
@@ -633,6 +636,12 @@ fn is_orphan_thumb_file(
     };
     if let Some(hash) = stem.strip_prefix("h_") {
         !valid_hashes.contains(hash)
+    } else if let Some(rest) = stem.strip_prefix("m_") {
+        // m_<id>_<slot>.jpg
+        match rest.split('_').next().and_then(|s| s.parse::<i64>().ok()) {
+            Some(id) => !valid_ids.contains(&id),
+            None => true,
+        }
     } else if let Ok(id) = stem.parse::<i64>() {
         !valid_ids.contains(&id)
     } else {
@@ -778,6 +787,7 @@ pub fn run() {
     let _ = std::fs::create_dir_all(&transcode_dir);
 
     let db = Arc::new(Database::open(&db_path).expect("SQLite データベースの初期化に失敗しました"));
+    let db_for_thumb = db.clone();
     let db_for_media = db.clone();
     let thumb_dir_for_proto = thumb_dir.clone();
     let transcode_dir_for_proto = transcode_dir.clone();
@@ -797,8 +807,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
-        .register_uri_scheme_protocol("thumb", move |_ctx, req| {
-            protocol::handle_thumb_protocol(&thumb_dir_for_proto, req)
+        .register_asynchronous_uri_scheme_protocol("thumb", move |_ctx, req, responder| {
+            let db_c = db_for_thumb.clone();
+            let dir_c = thumb_dir_for_proto.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let resp = protocol::handle_thumb_protocol(&db_c, &dir_c, req);
+                responder.respond(resp);
+            });
         })
         .register_uri_scheme_protocol("media", move |_ctx, req| {
             protocol::handle_media_protocol(&db_for_media, &transcode_dir_for_proto, req)

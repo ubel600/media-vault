@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Plus, Tag, X } from "lucide-react";
+import { Check, ExternalLink, Plus, Tag, X } from "lucide-react";
 import { TAG_COLORS, TagItem, VideoItem, thumbUrl } from "../types";
 
 interface Props {
@@ -8,6 +8,9 @@ interface Props {
   selectedVideos: VideoItem[];
   thumbVersions: Record<number, number>;
   width: number;
+  inlinePlaying: { video: VideoItem; url: string } | null;
+  onStopInlinePlay: () => void;
+  onOpenWindowPlay: (video: VideoItem) => void;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
@@ -17,6 +20,9 @@ export const QuickTagPanel: React.FC<Props> = ({
   selectedVideos,
   thumbVersions,
   width,
+  inlinePlaying,
+  onStopInlinePlay,
+  onOpenWindowPlay,
   onClose,
   onChanged,
 }) => {
@@ -232,6 +238,51 @@ export const QuickTagPanel: React.FC<Props> = ({
           })
         )}
       </div>
+
+      {/* 下部: サイドパネル内ミニ再生領域 */}
+      {inlinePlaying && (
+        <div className="quick-player-box">
+          <div className="quick-player-header">
+            <span
+              style={{
+                flex: 1,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                fontWeight: 600,
+              }}
+              title={inlinePlaying.video.filename}
+            >
+              {inlinePlaying.video.filename}
+            </span>
+            <button
+              className="btn-icon"
+              title="別ウィンドウで開く"
+              onClick={() => onOpenWindowPlay(inlinePlaying.video)}
+            >
+              <ExternalLink size={12} />
+            </button>
+            <button
+              className="btn-icon"
+              title="再生を閉じる"
+              onClick={onStopInlinePlay}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <div className="quick-player-stage">
+            <video
+              key={inlinePlaying.url}
+              src={inlinePlaying.url}
+              className="quick-player-video"
+              controls
+              autoPlay
+              loop
+              playsInline
+            />
+          </div>
+        </div>
+      )}
     </aside>
   );
 };

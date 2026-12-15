@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tauri::http::{header, Request, Response, StatusCode};
 
 use crate::db::Database;
+use crate::media::generate_scene_thumbnail;
 
 /// 拡張子から動画の MIME タイプを判定
 fn guess_video_mime(path: &Path) -> &'static str {
@@ -30,11 +31,72 @@ fn guess_video_mime(path: &Path) -> &'static str {
     }
 }
 
-/// thumb://localhost/<id>.jpg — キャッシュ済みサムネイルを高速配信
-pub fn handle_thumb_protocol(thumb_dir: &Path, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// thumb://localhost/<id>.jpg または thumb://localhost/multi/<id>/<slot>.jpg
+/// キャッシュ済みサムネイルを高速配信（multi は未生成ならオンデマンドで生成＆キャッシュ）
+pub fn handle_thumb_protocol(
+    db: &Arc<Database>,
+    thumb_dir: &Path,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let uri_path = request.uri().path().trim_start_matches('/');
-    // セキュリティのためファイル名のみ許可（パス貫通防止）
-    if uri_path.is_empty() || uri_path.contains('/') || uri_path.contains('\\') || uri_path.contains("..") {
+    if uri_path.is_empty() || uri_path.contains('\\') || uri_path.contains("..") {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .body(Vec::new())
+            .unwrap();
+    }
+
+    // 5枚サムネイル表示モード: multi/<id>/<slot>.jpg
+    if let Some(rest) = uri_path.strip_prefix("multi/") {
+        let mut parts = rest.split('/');
+        let id = match parts.next().and_then(|s| s.parse::<i64>().ok()) {
+            Some(v) => v,
+            None => {
+                return Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        };
+        let slot_str = parts.next().unwrap_or("").trim_end_matches(".jpg");
+        let slot = match slot_str.parse::<u8>().ok().filter(|&s| s < 5) {
+            Some(v) => v,
+            None => {
+                return Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+        };
+
+        let cache_file = thumb_dir.join(format!("m_{id}_{slot}.jpg"));
+        if !cache_file.exists() {
+            if let Ok(Some((video_path, duration_ms))) = db.get_video_path_and_duration(id) {
+                let p = Path::new(&video_path);
+                if p.exists() {
+                    let _ = generate_scene_thumbnail(p, &cache_file, duration_ms, slot);
+                }
+            }
+        }
+
+        return match std::fs::read(&cache_file) {
+            Ok(bytes) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(bytes)
+                .unwrap(),
+            Err(_) => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(Vec::new())
+                .unwrap(),
+        };
+    }
+
+    // 通常サムネイル: <id>.jpg (パス貫通防止のためスラッシュ不可)
+    if uri_path.contains('/') {
         return Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .body(Vec::new())

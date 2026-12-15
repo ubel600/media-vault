@@ -6,6 +6,7 @@ import {
   VideoItem,
   formatBytes,
   formatDuration,
+  multiThumbUrl,
   resolutionBadge,
   thumbUrl,
 } from "../types";
@@ -15,9 +16,10 @@ interface Props {
   tagsMap: Map<number, TagItem>;
   thumbVersions: Record<number, number>;
   cardWidth: number;
+  thumbMode: "single" | "multi5";
   displayOptions: CardDisplayOptions;
   selectedIds: Set<number>;
-  inlinePlaying: { videoId: number; url: string } | null;
+  inlinePlayingVideoId: number | null;
   onSelect: (video: VideoItem, event: React.MouseEvent) => void;
   onInlinePlay: (video: VideoItem) => void;
   onStopInlinePlay: () => void;
@@ -27,15 +29,17 @@ interface Props {
 
 const GAP = 12;
 const OVERSCAN_ROWS = 2;
+const SCENE_SLOTS = [0, 1, 2, 3, 4] as const;
 
 export const VirtualVideoGrid: React.FC<Props> = ({
   videos,
   tagsMap,
   thumbVersions,
   cardWidth,
+  thumbMode,
   displayOptions,
   selectedIds,
-  inlinePlaying,
+  inlinePlayingVideoId,
   onSelect,
   onInlinePlay,
   onStopInlinePlay,
@@ -79,15 +83,25 @@ export const VirtualVideoGrid: React.FC<Props> = ({
     displayOptions.showMeta ||
     displayOptions.showTags;
 
-  const isCompact = cardWidth <= 130;
+  const isMulti5 = thumbMode === "multi5";
+  const isCompact = !isMulti5 && cardWidth <= 130;
 
   const layout = useMemo(() => {
     const gap = isCompact ? 8 : GAP;
-    const cols = Math.max(1, Math.floor((viewportWidth + gap) / (cardWidth + gap)));
+    const cols = isMulti5
+      ? 1
+      : Math.max(1, Math.floor((viewportWidth + gap) / (cardWidth + gap)));
     // 余白を埋めるためにカードが過剰に引き伸ばされないよう上限を設ける
     const filledWidth = (viewportWidth - gap * (cols - 1)) / cols;
-    const actualCardWidth = Math.min(cardWidth * 1.25, filledWidth);
-    const thumbHeight = Math.round((actualCardWidth * 9) / 16);
+    const actualCardWidth = isMulti5
+      ? viewportWidth
+      : Math.min(cardWidth * 1.25, filledWidth);
+    const thumbHeight = isMulti5
+      ? Math.min(
+          Math.round(((viewportWidth - 8) / 5) * (9 / 16)),
+          cardWidth <= 120 ? 78 : cardWidth <= 160 ? 108 : 142
+        )
+      : Math.round((actualCardWidth * 9) / 16);
     const metaHeight = showAnyBody
       ? (isCompact ? 10 : 14) +
         (displayOptions.showFilename ? (isCompact ? 17 : 20) : 0) +
@@ -109,6 +123,7 @@ export const VirtualVideoGrid: React.FC<Props> = ({
       gap,
       cols,
       actualCardWidth,
+      thumbHeight,
       cardHeight,
       rowHeight,
       totalHeight,
@@ -120,6 +135,7 @@ export const VirtualVideoGrid: React.FC<Props> = ({
     viewportHeight,
     scrollTop,
     cardWidth,
+    isMulti5,
     isCompact,
     videos.length,
     showAnyBody,
@@ -169,82 +185,90 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                 onContextMenu(video, e);
               }}
             >
-              <div className="thumb-box">
-                {inlinePlaying && inlinePlaying.videoId === video.id ? (
-                  <>
-                    <video
-                      key={inlinePlaying.url}
-                      src={inlinePlaying.url}
-                      className="thumb-inline-video"
-                      controls
-                      autoPlay
-                      loop
-                      playsInline
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                    />
-                    <button
-                      type="button"
-                      className="thumb-corner-btn thumb-btn-top-right always-visible"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onStopInlinePlay();
-                      }}
-                      title="サムネイル再生を停止"
-                    >
-                      <Square size={12} fill="currentColor" />
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {video.thumbReady ? (
+              <div
+                className="thumb-box"
+                style={{
+                  aspectRatio: "auto",
+                  height: `${layout.thumbHeight}px`,
+                }}
+              >
+                {isMulti5 ? (
+                  <div className="thumb-strip-5">
+                    {SCENE_SLOTS.map((slot) => (
                       <img
-                        src={thumbUrl(video.id, thumbVersions[video.id])}
-                        alt={video.filename}
+                        key={slot}
+                        src={multiThumbUrl(video.id, slot)}
+                        alt={`${video.filename} #${slot + 1}`}
                         loading="lazy"
                         decoding="async"
                       />
-                    ) : (
-                      <div className="thumb-placeholder">
-                        <Film size={24} />
-                        <span>
-                          {video.thumbFailed ? "サムネ取得不可" : "サムネ生成中"}
-                        </span>
-                      </div>
-                    )}
-
-                    {resLabel && <span className="thumb-badge-res">{resLabel}</span>}
-                    <span className="thumb-badge-duration">
-                      {formatDuration(video.durationMs)}
+                    ))}
+                  </div>
+                ) : video.thumbReady ? (
+                  <img
+                    src={thumbUrl(video.id, thumbVersions[video.id])}
+                    alt={video.filename}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                ) : (
+                  <div className="thumb-placeholder">
+                    <Film size={24} />
+                    <span>
+                      {video.thumbFailed ? "サムネ取得不可" : "サムネ生成中"}
                     </span>
-
-                    {/* 右上: サムネイル上でインライン再生（そのままタグ付与可能） */}
-                    <button
-                      type="button"
-                      className="thumb-corner-btn thumb-btn-top-right"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onInlinePlay(video);
-                      }}
-                      title="サムネイル上で再生（選択状態のままタグ付与可能）"
-                    >
-                      <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
-                    </button>
-
-                    {/* 右下: 固定サイズ別ウィンドウで再生 */}
-                    <button
-                      type="button"
-                      className="thumb-corner-btn thumb-btn-bottom-right"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPlay(video);
-                      }}
-                      title="固定サイズ別ウィンドウで再生"
-                    >
-                      <ExternalLink size={13} />
-                    </button>
-                  </>
+                  </div>
                 )}
+
+                {displayOptions.showBadges && resLabel && (
+                  <span className="thumb-badge-res">{resLabel}</span>
+                )}
+                {displayOptions.showBadges && (
+                  <span className="thumb-badge-duration">
+                    {formatDuration(video.durationMs)}
+                  </span>
+                )}
+
+                {/* 右上: クイックタグパネル下部で再生（そのままタグ付与可能） */}
+                {inlinePlayingVideoId === video.id ? (
+                  <button
+                    type="button"
+                    className="thumb-corner-btn thumb-btn-top-right always-visible"
+                    style={{ background: "var(--accent)", borderColor: "var(--accent)" }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onStopInlinePlay();
+                    }}
+                    title="右パネルの再生を停止"
+                  >
+                    <Square size={12} fill="currentColor" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="thumb-corner-btn thumb-btn-top-right"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onInlinePlay(video);
+                    }}
+                    title="右のタグパネル下部で再生（そのままタグ付与可能）"
+                  >
+                    <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
+                  </button>
+                )}
+
+                {/* 右下: 固定サイズ別ウィンドウで再生 */}
+                <button
+                  type="button"
+                  className="thumb-corner-btn thumb-btn-bottom-right"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPlay(video);
+                  }}
+                  title="固定サイズ別ウィンドウで再生"
+                >
+                  <ExternalLink size={13} />
+                </button>
               </div>
 
               {showAnyBody && (

@@ -50,8 +50,8 @@ type SortBy = "mtime" | "name" | "size" | "duration" | "resolution" | "play_coun
 
 const THUMB_SIZE_LEVELS = [
   { label: "小", width: 110 },
-  { label: "中", width: 190 },
-  { label: "大", width: 300 },
+  { label: "中", width: 150 },
+  { label: "大", width: 190 },
 ] as const;
 
 export const App: React.FC = () => {
@@ -65,6 +65,9 @@ export const App: React.FC = () => {
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
   const [tagMode, setTagMode] = useState<"and" | "or">("and");
+  const [tagSort, setTagSort] = useState<"name" | "count">(() => {
+    return localStorage.getItem("mv_tag_sort") === "count" ? "count" : "name";
+  });
   const [untaggedOnly, setUntaggedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>("mtime");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
@@ -76,6 +79,10 @@ export const App: React.FC = () => {
   });
   const cardWidth = THUMB_SIZE_LEVELS[thumbLevel].width;
 
+  const [thumbMode, setThumbMode] = useState<"single" | "multi5">(() => {
+    return localStorage.getItem("mv_thumb_mode") === "multi5" ? "multi5" : "single";
+  });
+
   const [displayOptions, setDisplayOptions] = useState<CardDisplayOptions>(() => {
     try {
       const raw = localStorage.getItem("mv_card_display");
@@ -85,12 +92,13 @@ export const App: React.FC = () => {
           showFilename: parsed.showFilename ?? true,
           showMeta: parsed.showMeta ?? true,
           showTags: parsed.showTags ?? true,
+          showBadges: parsed.showBadges ?? true,
         };
       }
     } catch {
       // ignore
     }
-    return { showFilename: true, showMeta: true, showTags: true };
+    return { showFilename: true, showMeta: true, showTags: true, showBadges: true };
   });
 
   const toggleDisplayOption = (key: keyof CardDisplayOptions) => {
@@ -105,7 +113,7 @@ export const App: React.FC = () => {
   const [selectedVideoIds, setSelectedVideoIds] = useState<Set<number>>(new Set());
   const lastSelectedIndexRef = useRef<number | null>(null);
   const [inlinePlaying, setInlinePlaying] = useState<{
-    videoId: number;
+    video: VideoItem;
     url: string;
   } | null>(null);
 
@@ -193,11 +201,44 @@ export const App: React.FC = () => {
     alwaysOnTop: false,
   });
 
+  const sortedFolders = useMemo(() => {
+    const folderLabel = (p: string) =>
+      p.split(/[\\/]/).filter(Boolean).pop() || p;
+    return [...folders].sort((a, b) => {
+      const cmp = folderLabel(a.path).localeCompare(folderLabel(b.path), "ja", {
+        numeric: true,
+        sensitivity: "base",
+      });
+      return cmp !== 0
+        ? cmp
+        : a.path.localeCompare(b.path, "ja", {
+            numeric: true,
+            sensitivity: "base",
+          });
+    });
+  }, [folders]);
+
+  const sortedTags = useMemo(() => {
+    const copy = [...tags];
+    if (tagSort === "count") {
+      copy.sort(
+        (a, b) =>
+          b.count - a.count ||
+          a.name.localeCompare(b.name, "ja", { numeric: true, sensitivity: "base" })
+      );
+    } else {
+      copy.sort((a, b) =>
+        a.name.localeCompare(b.name, "ja", { numeric: true, sensitivity: "base" })
+      );
+    }
+    return copy;
+  }, [tags, tagSort]);
+
   const tagsMap = useMemo(() => {
     const map = new Map<number, TagItem>();
-    for (const t of tags) map.set(t.id, t);
+    for (const t of sortedTags) map.set(t.id, t);
     return map;
-  }, [tags]);
+  }, [sortedTags]);
 
   const selectedVideos = useMemo(
     () => videos.filter((v) => selectedVideoIds.has(v.id)),
@@ -406,13 +447,15 @@ export const App: React.FC = () => {
   );
 
   const handleInlinePlay = useCallback(async (video: VideoItem) => {
-    // サムネイル上再生と同時にこの動画を選択状態にして、そのまま右パネルでタグ付与できるようにする
+    // クイックタグパネルを自動で開き、動画を選択状態にして下部プレイヤーで再生
+    setShowQuickTagPanel(true);
+    localStorage.setItem("mv_show_quick_tag", "1");
     setSelectedVideoIds(new Set([video.id]));
     try {
       const url = await invoke<string>("get_inline_playback_url", {
         videoId: video.id,
       });
-      setInlinePlaying({ videoId: video.id, url });
+      setInlinePlaying({ video, url });
     } catch {
       setInlinePlaying(null);
     }
@@ -499,7 +542,7 @@ export const App: React.FC = () => {
                 <span className="nav-item-label">すべての動画</span>
                 <span className="nav-count">{stats?.totalVideos ?? 0}</span>
               </div>
-              {folders.map((folder) => {
+              {sortedFolders.map((folder) => {
                 const name = folder.path.split(/[\\/]/).filter(Boolean).pop() || folder.path;
                 return (
                   <div
@@ -530,8 +573,20 @@ export const App: React.FC = () => {
           {/* タグ一覧（ここだけ独立スクロール） */}
           <div className="sidebar-tags-section">
             <div className="section-header">
-              <span>タグ ({tags.length})</span>
+              <span>タグ ({sortedTags.length})</span>
               <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                <button
+                  className="btn btn-sm"
+                  style={{ padding: "1px 5px", fontSize: 10 }}
+                  onClick={() => {
+                    const next = tagSort === "name" ? "count" : "name";
+                    setTagSort(next);
+                    localStorage.setItem("mv_tag_sort", next);
+                  }}
+                  title="タグの並び順を切替（名前順 / 件数順）"
+                >
+                  {tagSort === "name" ? "名前順" : "件数順"}
+                </button>
                 {selectedTagIds.length > 1 && (
                   <button
                     className="btn btn-sm"
@@ -567,7 +622,7 @@ export const App: React.FC = () => {
                 <span className="nav-item-label">タグ未設定のみ</span>
               </div>
 
-              {tags.map((tag) => {
+              {sortedTags.map((tag) => {
                 const active = selectedTagIds.includes(tag.id);
                 return (
                   <div
@@ -766,6 +821,47 @@ export const App: React.FC = () => {
             >
               タグ
             </button>
+            <button
+              className={`btn btn-sm ${displayOptions.showBadges ? "btn-primary" : ""}`}
+              style={{ padding: "3px 7px" }}
+              onClick={() => toggleDisplayOption("showBadges")}
+              title="サムネイル上の解像度・再生時間バッジを表示/非表示"
+            >
+              解像度/時間
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 4,
+              fontSize: 11,
+              color: "var(--text-muted)",
+            }}
+          >
+            <button
+              className={`btn btn-sm ${thumbMode === "single" ? "btn-primary" : ""}`}
+              style={{ padding: "3px 7px" }}
+              onClick={() => {
+                setThumbMode("single");
+                localStorage.setItem("mv_thumb_mode", "single");
+              }}
+              title="1動画につきサムネイル1枚表示"
+            >
+              1枚
+            </button>
+            <button
+              className={`btn btn-sm ${thumbMode === "multi5" ? "btn-primary" : ""}`}
+              style={{ padding: "3px 7px" }}
+              onClick={() => {
+                setThumbMode("multi5");
+                localStorage.setItem("mv_thumb_mode", "multi5");
+              }}
+              title="1動画につき5シーンのサムネイルを横並び表示"
+            >
+              5枚
+            </button>
           </div>
 
           <div
@@ -926,9 +1022,10 @@ export const App: React.FC = () => {
             tagsMap={tagsMap}
             thumbVersions={thumbVersions}
             cardWidth={cardWidth}
+            thumbMode={thumbMode}
             displayOptions={displayOptions}
             selectedIds={selectedVideoIds}
-            inlinePlaying={inlinePlaying}
+            inlinePlayingVideoId={inlinePlaying?.video.id ?? null}
             onSelect={handleSelectVideo}
             onInlinePlay={handleInlinePlay}
             onStopInlinePlay={() => setInlinePlaying(null)}
@@ -994,10 +1091,13 @@ export const App: React.FC = () => {
             title="ドラッグで幅変更（ダブルクリックで初期幅に戻す）"
           />
           <QuickTagPanel
-            tags={tags}
+            tags={sortedTags}
             selectedVideos={selectedVideos}
             thumbVersions={thumbVersions}
             width={rightWidth}
+            inlinePlaying={inlinePlaying}
+            onStopInlinePlay={() => setInlinePlaying(null)}
+            onOpenWindowPlay={handlePlayVideo}
             onClose={toggleQuickTagPanel}
             onChanged={refreshAll}
           />
@@ -1100,7 +1200,7 @@ export const App: React.FC = () => {
       {/* タグ管理モーダル */}
       {showTagModal && (
         <TagManagerModal
-          tags={tags}
+          tags={sortedTags}
           targetVideoIds={tagModalTargetIds}
           onClose={() => setShowTagModal(false)}
           onChanged={refreshAll}

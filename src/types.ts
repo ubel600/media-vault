@@ -59,6 +59,7 @@ export interface CardDisplayOptions {
   showFilename: boolean;
   showMeta: boolean;
   showTags: boolean;
+  showBadges: boolean;
 }
 
 export interface VideoQuery {
@@ -166,6 +167,10 @@ export function thumbUrl(id: number, version?: number): string {
   return version
     ? `http://thumb.localhost/${id}.jpg?v=${version}`
     : `http://thumb.localhost/${id}.jpg`;
+}
+
+export function multiThumbUrl(id: number, slot: number): string {
+  return `http://thumb.localhost/multi/${id}/${slot}.jpg`;
 }
 
 export function formatBytes(bytes: number): string {

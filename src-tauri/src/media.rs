@@ -329,6 +329,82 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64
     ) && thumb_path.exists()
 }
 
+/// 5枚サムネイル表示モード用：指定スロット (0..4 → 10%, 30%, 50%, 70%, 90%) の軽量JPEG (幅240px) を高速生成
+pub fn generate_scene_thumbnail(
+    video_path: &Path,
+    thumb_path: &Path,
+    duration_ms: i64,
+    slot: u8,
+) -> bool {
+    if let Some(parent) = thumb_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let ratios = [0.10_f64, 0.30, 0.50, 0.70, 0.90];
+    let ratio = ratios[(slot as usize).min(4)];
+    let seek_sec = if duration_ms > 1000 {
+        (duration_ms as f64 / 1000.0) * ratio
+    } else {
+        0.0
+    };
+
+    let bin = resolve_binary("ffmpeg");
+    let mut cmd = hidden_command(&bin);
+    cmd.args([
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "error",
+        "-ss",
+        &format!("{seek_sec:.3}"),
+        "-i",
+    ])
+    .arg(video_path)
+    .args([
+        "-frames:v",
+        "1",
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf",
+        "scale=240:-2:flags=fast_bilinear",
+        "-q:v",
+        "5",
+    ])
+    .arg(thumb_path);
+
+    if matches!(
+        run_with_timeout(cmd, Duration::from_secs(12), false),
+        Some((true, _))
+    ) && thumb_path.exists()
+    {
+        return true;
+    }
+
+    // シーク失敗時は先頭フレームにフォールバック
+    let mut fallback = hidden_command(&bin);
+    fallback
+        .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
+        .arg(video_path)
+        .args([
+            "-frames:v",
+            "1",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            "scale=240:-2:flags=fast_bilinear",
+            "-q:v",
+            "5",
+        ])
+        .arg(thumb_path);
+
+    matches!(
+        run_with_timeout(fallback, Duration::from_secs(12), false),
+        Some((true, _))
+    ) && thumb_path.exists()
+}
+
 /// 指定秒数のフレームからサムネイル JPEG (幅320px) を生成して上書き
 pub fn generate_thumbnail_at(video_path: &Path, thumb_path: &Path, time_sec: f64) -> Result<(), String> {
     if let Some(parent) = thumb_path.parent() {
