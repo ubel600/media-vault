@@ -387,6 +387,29 @@ impl Database {
         Ok(out)
     }
 
+    /// 5枚サムネイル一括生成用に全動画の (id, path, folder_path, duration_ms) を取得
+    pub fn list_videos_for_multi_thumbs(&self) -> Result<Vec<(i64, String, String, i64)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, folder_path, duration_ms FROM videos ORDER BY mtime DESC, id DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
     /// 重複チェック用データ（16点フレーム＋色彩ヒストグラム）のみ更新
     pub fn update_video_duplicate_data(
         &self,
@@ -654,6 +677,48 @@ impl Database {
             }
         }
         Ok((ids, hashes))
+    }
+
+    /// タグ自動提案用に全動画の軽量スナップショット (id, path, filename, color_hist, tag_ids) を取得
+    pub fn list_videos_for_tag_suggest(
+        &self,
+    ) -> Result<Vec<(i64, String, String, String, Vec<i64>)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut tag_map: HashMap<i64, Vec<i64>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT video_id, tag_id FROM video_tags")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                let (vid, tid) = r.map_err(|e| e.to_string())?;
+                tag_map.entry(vid).or_default().push(tid);
+            }
+        }
+
+        let mut stmt = conn
+            .prepare("SELECT id, path, filename, COALESCE(color_hist, '') FROM videos")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, path, filename, hist) = r.map_err(|e| e.to_string())?;
+            let tags = tag_map.remove(&id).unwrap_or_default();
+            out.push((id, path, filename, hist, tags));
+        }
+        Ok(out)
     }
 
     /// 高速フィルタ＋ソート付き動画一覧取得

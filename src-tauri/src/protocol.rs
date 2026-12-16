@@ -1,12 +1,83 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use tauri::http::{header, Request, Response, StatusCode};
+use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
-use crate::media::{generate_scene_thumbnail, probe_video};
+use crate::media::{generate_scene_thumbnail, probe_video, regenerate_scene_thumbnail_accurate};
+
+/// 5枚サムネイルのオンデマンド生成を最大同時 4 並列に制限し、CPU飽和・タイムアウトを防止する制御器
+pub struct MultiThumbLimiter {
+    state: Mutex<usize>,
+    cvar: Condvar,
+    max_concurrent: usize,
+    /// この起動中に同一画像修復を実行済みの動画 ID（静止画動画での無限再生成を防止）
+    repaired_ids: Mutex<HashSet<i64>>,
+}
+
+impl MultiThumbLimiter {
+    pub fn new(max_concurrent: usize) -> Self {
+        Self {
+            state: Mutex::new(0),
+            cvar: Condvar::new(),
+            max_concurrent: max_concurrent.max(1),
+            repaired_ids: Mutex::new(HashSet::new()),
+        }
+    }
+
+    fn acquire(&self) -> Permit<'_> {
+        let mut active = self.state.lock().unwrap();
+        while *active >= self.max_concurrent {
+            active = self.cvar.wait(active).unwrap();
+        }
+        *active += 1;
+        Permit { limiter: self }
+    }
+
+    fn mark_repaired_once(&self, video_id: i64) -> bool {
+        let mut set = self.repaired_ids.lock().unwrap();
+        set.insert(video_id)
+    }
+}
+
+struct Permit<'a> {
+    limiter: &'a MultiThumbLimiter,
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.limiter.state.lock().unwrap();
+        *active = active.saturating_sub(1);
+        self.limiter.cvar.notify_one();
+    }
+}
+
+/// 同じ動画の他スロットと完全に同じバイト列（画像）になっていないか検査
+fn has_duplicate_slot_image(thumb_dir: &Path, id: i64, slot: u8, current_bytes: &[u8]) -> bool {
+    if current_bytes.is_empty() {
+        return true;
+    }
+    for other in 0..5u8 {
+        if other == slot {
+            continue;
+        }
+        let other_path = thumb_dir.join(format!("m_{id}_{other}.jpg"));
+        if let Ok(meta) = std::fs::metadata(&other_path) {
+            if meta.len() as usize == current_bytes.len() {
+                if let Ok(other_bytes) = std::fs::read(&other_path) {
+                    if other_bytes == current_bytes {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
 
 /// 拡張子から動画の MIME タイプを判定
 fn guess_video_mime(path: &Path) -> &'static str {
@@ -32,10 +103,12 @@ fn guess_video_mime(path: &Path) -> &'static str {
 }
 
 /// thumb://localhost/<id>.jpg または thumb://localhost/multi/<id>/<slot>.jpg
-/// キャッシュ済みサムネイルを高速配信（multi は未生成ならオンデマンドで生成＆キャッシュ）
+/// キャッシュ済みサムネイルを高速配信（multi は同時4並列制限付きオンデマンド生成＋同一画像自動修復）
 pub fn handle_thumb_protocol(
+    app: &AppHandle,
     db: &Arc<Database>,
     thumb_dir: &Path,
+    limiter: &MultiThumbLimiter,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
     let uri_path = request.uri().path().trim_start_matches('/');
@@ -70,16 +143,50 @@ pub fn handle_thumb_protocol(
         };
 
         let cache_file = thumb_dir.join(format!("m_{id}_{slot}.jpg"));
+
+        // 1. キャッシュ未生成ならセマフォ制御下で生成
         if !cache_file.exists() {
-            if let Ok(Some((video_path, duration_ms))) = db.get_video_path_and_duration(id) {
-                let p = Path::new(&video_path);
-                if p.exists() {
-                    let effective_dur = if duration_ms > 500 {
-                        duration_ms
-                    } else {
-                        probe_video(p).duration_ms
-                    };
-                    let _ = generate_scene_thumbnail(p, &cache_file, effective_dur, slot);
+            let _permit = limiter.acquire();
+            if !cache_file.exists() {
+                if let Ok(Some((video_path, duration_ms))) = db.get_video_path_and_duration(id) {
+                    let p = Path::new(&video_path);
+                    if p.exists() {
+                        let effective_dur = if duration_ms > 500 {
+                            duration_ms
+                        } else {
+                            probe_video(p).duration_ms
+                        };
+                        let _ = generate_scene_thumbnail(p, &cache_file, effective_dur, slot);
+                    }
+                }
+            }
+        }
+
+        // 2. 表示時チェック：他のスロットと完全に同じ画像になっていたら自動再生成（1動画1回まで）
+        if let Ok(bytes) = std::fs::read(&cache_file) {
+            if has_duplicate_slot_image(thumb_dir, id, slot, &bytes)
+                && limiter.mark_repaired_once(id)
+            {
+                let _permit = limiter.acquire();
+                if let Ok(Some((video_path, duration_ms))) = db.get_video_path_and_duration(id) {
+                    let p = Path::new(&video_path);
+                    if p.exists() {
+                        let effective_dur = if duration_ms > 500 {
+                            duration_ms
+                        } else {
+                            probe_video(p).duration_ms
+                        };
+                        for s in 0..5u8 {
+                            let target = thumb_dir.join(format!("m_{id}_{s}.jpg"));
+                            let _ = regenerate_scene_thumbnail_accurate(
+                                p,
+                                &target,
+                                effective_dur,
+                                s,
+                            );
+                        }
+                        let _ = app.emit("thumbnail-updated", id);
+                    }
                 }
             }
         }
@@ -88,7 +195,7 @@ pub fn handle_thumb_protocol(
             Ok(bytes) => Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/jpeg")
-                .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                .header(header::CACHE_CONTROL, "no-cache")
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(bytes)
                 .unwrap(),

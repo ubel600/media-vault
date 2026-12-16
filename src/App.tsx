@@ -406,6 +406,13 @@ export const App: React.FC = () => {
     if (started) setScanning(true);
   };
 
+  const handleStartMultiThumbGen = async () => {
+    const started = await invoke<boolean>("start_multi_thumb_generation", {
+      priorityFolder: selectedFolders[0] ?? null,
+    });
+    if (started) setScanning(true);
+  };
+
   const handleCancelScan = async () => {
     await invoke<boolean>("cancel_scan");
   };
@@ -905,6 +912,17 @@ export const App: React.FC = () => {
             >
               5枚
             </button>
+            {thumbMode === "multi5" && (
+              <button
+                className="btn btn-sm"
+                style={{ padding: "3px 7px" }}
+                disabled={scanning || folders.length === 0}
+                onClick={handleStartMultiThumbGen}
+                title="未生成の5枚サムネイルをバックグラウンドで一括生成（表示中フォルダ優先）"
+              >
+                一括生成
+              </button>
+            )}
           </div>
 
           <div
@@ -953,6 +971,8 @@ export const App: React.FC = () => {
                     ? "ファイル検索中"
                     : scanProgress.phase === "duplicate_analyze"
                     ? "重複チェック用データを解析中"
+                    : scanProgress.phase === "multi_thumb"
+                    ? "5枚サムネイル生成中"
                     : "サムネイル生成中"}
                 </strong>
                 <span style={{ color: "var(--text-secondary)" }}>

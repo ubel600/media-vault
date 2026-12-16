@@ -10,8 +10,8 @@ use walkdir::WalkDir;
 
 use crate::db::Database;
 use crate::media::{
-    compute_fast_content_hash, compute_video_fingerprints, generate_thumbnail, is_video_file,
-    probe_video,
+    compute_fast_content_hash, compute_video_fingerprints, generate_scene_thumbnail,
+    generate_thumbnail, is_video_file, probe_video,
 };
 use crate::models::ScanProgress;
 
@@ -495,6 +495,131 @@ pub fn run_duplicate_analysis(
         format!("重複解析を中断しました（{processed} / {total}件まで保存済み）")
     } else {
         format!("重複チェック用データの解析が完了しました（{processed}件）")
+    };
+    emit_progress(&app, "done", processed, total, msg, true);
+}
+
+/// 未生成の 5 枚サムネイルをバックグラウンドで並列一括生成（表示中フォルダ優先・中断対応）
+pub fn run_multi_thumb_generation(
+    app: AppHandle,
+    db: Arc<Database>,
+    thumb_dir: PathBuf,
+    priority_folder: Option<String>,
+    scanning_flag: Arc<AtomicBool>,
+    cancel_flag: Arc<AtomicBool>,
+) {
+    let _guard = ResetFlagOnDrop(scanning_flag, cancel_flag.clone());
+    cancel_flag.store(false, Ordering::SeqCst);
+
+    let all_videos = match db.list_videos_for_multi_thumbs() {
+        Ok(v) => v,
+        Err(err) => {
+            emit_progress(&app, "done", 0, 0, format!("5枚サムネ準備エラー: {err}"), true);
+            return;
+        }
+    };
+
+    // 5枚のうち1枚でも欠けている動画だけを抽出
+    let pending: Vec<(i64, String, String, i64)> = all_videos
+        .into_iter()
+        .filter(|(id, path_str, _, _)| {
+            if !Path::new(path_str).exists() {
+                return false;
+            }
+            (0..5u8).any(|slot| !thumb_dir.join(format!("m_{id}_{slot}.jpg")).exists())
+        })
+        .collect();
+
+    let total = pending.len();
+    if total == 0 {
+        emit_progress(
+            &app,
+            "done",
+            0,
+            0,
+            "すべての動画の 5 枚サムネイルは生成済みです".into(),
+            true,
+        );
+        return;
+    }
+
+    emit_progress(
+        &app,
+        "multi_thumb",
+        0,
+        total,
+        format!("5枚サムネイルをバックグラウンド生成中 (0 / {total})"),
+        false,
+    );
+
+    let (priority_list, other_list): (Vec<_>, Vec<_>) = if let Some(ref pf) = priority_folder {
+        pending.into_iter().partition(|(_, _, fp, _)| fp == pf)
+    } else {
+        (Vec::new(), pending)
+    };
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(3);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build();
+    let completed = Arc::new(AtomicUsize::new(0));
+
+    let process_slice = |slice: &[(i64, String, String, i64)]| {
+        slice.par_iter().for_each(|(id, path_str, _, duration_ms)| {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return;
+            }
+            let p = Path::new(path_str);
+            let dur = if *duration_ms > 500 {
+                *duration_ms
+            } else {
+                probe_video(p).duration_ms
+            };
+
+            for slot in 0..5u8 {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                let out = thumb_dir.join(format!("m_{id}_{slot}.jpg"));
+                if !out.exists() {
+                    let _ = generate_scene_thumbnail(p, &out, dur, slot);
+                }
+            }
+
+            let done_now = completed.fetch_add(1, Ordering::Relaxed) + 1;
+            if done_now == total || done_now % 2 == 0 || total <= 20 {
+                emit_progress(
+                    &app,
+                    "multi_thumb",
+                    done_now,
+                    total,
+                    format!("5枚サムネイルをバックグラウンド生成中 ({done_now} / {total})"),
+                    false,
+                );
+            }
+        });
+    };
+
+    let run_parallel = || {
+        if !priority_list.is_empty() {
+            process_slice(&priority_list);
+        }
+        if !other_list.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+            process_slice(&other_list);
+        }
+    };
+
+    match pool {
+        Ok(p) => p.install(run_parallel),
+        Err(_) => run_parallel(),
+    }
+
+    let processed = completed.load(Ordering::Relaxed);
+    let was_cancelled = cancel_flag.load(Ordering::SeqCst);
+    let msg = if was_cancelled {
+        format!("5枚サムネイル生成を中断しました（{processed} / {total}件まで保存済み）")
+    } else {
+        format!("5枚サムネイルの一括生成が完了しました（{processed}件）")
     };
     emit_progress(&app, "done", processed, total, msg, true);
 }

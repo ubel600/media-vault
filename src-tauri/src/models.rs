@@ -195,3 +195,14 @@ pub struct CacheCleanupResult {
     pub deleted_files: usize,
     pub freed_bytes: u64,
 }
+
+/// タグ自動提案の1候補
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagSuggestion {
+    pub tag_id: i64,
+    pub name: String,
+    pub color: String,
+    pub score: f32,
+    pub reason: String,
+}

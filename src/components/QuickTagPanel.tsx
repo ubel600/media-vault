@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ExternalLink, Pause, Play, Plus, Tag, Volume2, VolumeX, X } from "lucide-react";
-import { TAG_COLORS, TagItem, VideoItem, formatDuration, thumbUrl } from "../types";
+import { Check, ExternalLink, Pause, Play, Plus, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
+import { TAG_COLORS, TagItem, TagSuggestion, VideoItem, formatDuration, thumbUrl } from "../types";
 
 interface Props {
   tags: TagItem[];
@@ -29,6 +29,7 @@ export const QuickTagPanel: React.FC<Props> = ({
   const [input, setInput] = useState("");
   const [busyTagId, setBusyTagId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [suggestions, setSuggestions] = useState<TagSuggestion[]>([]);
   const [seekToast, setSeekToast] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -156,6 +157,45 @@ export const QuickTagPanel: React.FC<Props> = ({
     () => selectedVideos.map((v) => v.id),
     [selectedVideos]
   );
+
+  // 単一動画選択時にローカル爆速タグ自動提案を取得（タグ変化時もリアルタイム再計算）
+  const singleVideoId = selectedVideos.length === 1 ? selectedVideos[0].id : null;
+  const singleVideoTagsKey =
+    selectedVideos.length === 1 ? selectedVideos[0].tags.join(",") : "";
+
+  useEffect(() => {
+    if (singleVideoId === null) {
+      setSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    invoke<TagSuggestion[]>("suggest_tags_for_video", {
+      videoId: singleVideoId,
+    })
+      .then((res) => {
+        if (!cancelled) setSuggestions(res);
+      })
+      .catch(() => {
+        if (!cancelled) setSuggestions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [singleVideoId, singleVideoTagsKey, tags.length]);
+
+  const handleAssignSuggested = async (tagId: number) => {
+    if (singleVideoId === null || busyTagId !== null) return;
+    setBusyTagId(tagId);
+    try {
+      await invoke("assign_tags", {
+        videoIds: [singleVideoId],
+        tagIds: [tagId],
+      });
+      await onChanged();
+    } finally {
+      setBusyTagId(null);
+    }
+  };
 
   // 各タグが選択中動画のうち何件に付いているかを集計
   const tagCountsInSelection = useMemo(() => {
@@ -311,6 +351,37 @@ export const QuickTagPanel: React.FC<Props> = ({
           </button>
         )}
       </form>
+
+      {/* おすすめタグ（ローカル自動提案） */}
+      {suggestions.length > 0 && (
+        <div className="quick-suggest-box">
+          <div className="quick-suggest-title">
+            <Sparkles size={12} />
+            <span>おすすめタグ（1クリックで付与）</span>
+          </div>
+          <div className="quick-suggest-list">
+            {suggestions.map((s) => (
+              <button
+                key={s.tagId}
+                type="button"
+                className="quick-suggest-chip"
+                disabled={busyTagId === s.tagId}
+                onClick={() => handleAssignSuggested(s.tagId)}
+                title={`理由: ${s.reason} (クリックで即付与)`}
+              >
+                <span
+                  className="tag-dot"
+                  style={{ background: s.color, width: 7, height: 7 }}
+                />
+                <span>{s.name}</span>
+                <span style={{ fontSize: 9.5, color: "var(--text-muted)" }}>
+                  {s.reason}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 1クリックタグボタン一覧 */}
       <div className="quick-tag-list">

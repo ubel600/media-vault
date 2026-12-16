@@ -143,6 +143,14 @@ export interface CacheCleanupResult {
   freedBytes: number;
 }
 
+export interface TagSuggestion {
+  tagId: number;
+  name: string;
+  color: string;
+  score: number;
+  reason: string;
+}
+
 export const TAG_COLORS = [
   "#3b82f6",
   "#8b5cf6",

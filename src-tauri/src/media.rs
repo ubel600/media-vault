@@ -329,7 +329,8 @@ pub fn generate_thumbnail(video_path: &Path, thumb_path: &Path, duration_ms: i64
     ) && thumb_path.exists()
 }
 
-/// 5枚サムネイル表示モード用：指定スロット (0..4 → 10%, 30%, 50%, 70%, 90%) の軽量JPEG (幅240px) を正確かつ高速生成
+/// 5枚サムネイル表示モード用：指定スロット (0..4 → 10%, 30%, 50%, 70%, 90%) の軽量JPEG (幅240px) を生成
+/// ※0秒へのフォールバックは行わず、別フレームが確実に取れるよう高速シーク→正確シークの2段階で取得
 pub fn generate_scene_thumbnail(
     video_path: &Path,
     thumb_path: &Path,
@@ -345,16 +346,99 @@ pub fn generate_scene_thumbnail(
     let seek_sec = if duration_ms > 500 {
         (duration_ms as f64 / 1000.0) * ratio
     } else {
-        // 長さが取得できない場合も 0s 固定にせず間隔を空けて試す
-        (slot as f64) * 5.0
+        (slot as f64 + 1.0) * 5.0
     };
 
-    // ハイブリッドシーク: 目的位置の3秒手前まで高速入力シーク → 残り最大3秒を正確出力シーク
-    // キーフレーム間隔が長い動画や短い動画でも 5 枚が同じフレームに吸着するのを防止
-    let coarse_sec = (seek_sec - 3.0).max(0.0);
+    let bin = resolve_binary("ffmpeg");
+
+    // 1. 高速入力シーク（ほとんどのMP4/WebMで数十ミリ秒）
+    let mut fast_cmd = hidden_command(&bin);
+    fast_cmd
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{seek_sec:.3}"),
+            "-i",
+        ])
+        .arg(video_path)
+        .args([
+            "-frames:v",
+            "1",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            "scale=240:135:force_original_aspect_ratio=decrease:flags=fast_bilinear",
+            "-q:v",
+            "5",
+        ])
+        .arg(thumb_path);
+
+    if matches!(
+        run_with_timeout(fast_cmd, Duration::from_secs(20), false),
+        Some((true, _))
+    ) && thumb_path.exists()
+        && thumb_path.metadata().map(|m| m.len() > 0).unwrap_or(false)
+    {
+        return true;
+    }
+
+    // 2. 入力シークで取れない形式は出力シークで正確に取得
+    let _ = std::fs::remove_file(thumb_path);
+    let mut accurate_cmd = hidden_command(&bin);
+    accurate_cmd
+        .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
+        .arg(video_path)
+        .args([
+            "-ss",
+            &format!("{seek_sec:.3}"),
+            "-frames:v",
+            "1",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            "scale=240:135:force_original_aspect_ratio=decrease:flags=fast_bilinear",
+            "-q:v",
+            "5",
+        ])
+        .arg(thumb_path);
+
+    matches!(
+        run_with_timeout(accurate_cmd, Duration::from_secs(30), false),
+        Some((true, _))
+    ) && thumb_path.exists()
+        && thumb_path.metadata().map(|m| m.len() > 0).unwrap_or(false)
+}
+
+/// 同一画像が検出されたときの確実な再生成用（ハイブリッド正確シークで 5 地点を確実に別フレームで切り出す）
+pub fn regenerate_scene_thumbnail_accurate(
+    video_path: &Path,
+    thumb_path: &Path,
+    duration_ms: i64,
+    slot: u8,
+) -> bool {
+    if let Some(parent) = thumb_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let ratios = [0.10_f64, 0.30, 0.50, 0.70, 0.90];
+    let ratio = ratios[(slot as usize).min(4)];
+    let seek_sec = if duration_ms > 500 {
+        (duration_ms as f64 / 1000.0) * ratio
+    } else {
+        (slot as f64 + 1.0) * 5.0
+    };
+
+    // 目的位置の4秒手前まで入力シーク → 残りを正確に出力シーク（キーフレーム吸着を完全回避）
+    let coarse_sec = (seek_sec - 4.0).max(0.0);
     let fine_sec = (seek_sec - coarse_sec).max(0.0);
 
     let bin = resolve_binary("ffmpeg");
+    let _ = std::fs::remove_file(thumb_path);
     let mut cmd = hidden_command(&bin);
     cmd.args(["-nostdin", "-y", "-loglevel", "error"]);
     if coarse_sec > 0.01 {
@@ -377,36 +461,11 @@ pub fn generate_scene_thumbnail(
     ])
     .arg(thumb_path);
 
-    if matches!(
-        run_with_timeout(cmd, Duration::from_secs(12), false),
-        Some((true, _))
-    ) && thumb_path.exists()
-    {
-        return true;
-    }
-
-    // シーク失敗時は先頭フレームにフォールバック
-    let mut fallback = hidden_command(&bin);
-    fallback
-        .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
-        .arg(video_path)
-        .args([
-            "-frames:v",
-            "1",
-            "-an",
-            "-sn",
-            "-dn",
-            "-vf",
-            "scale=240:135:force_original_aspect_ratio=decrease:flags=fast_bilinear",
-            "-q:v",
-            "5",
-        ])
-        .arg(thumb_path);
-
     matches!(
-        run_with_timeout(fallback, Duration::from_secs(12), false),
+        run_with_timeout(cmd, Duration::from_secs(30), false),
         Some((true, _))
     ) && thumb_path.exists()
+        && thumb_path.metadata().map(|m| m.len() > 0).unwrap_or(false)
 }
 
 /// 指定秒数のフレームからサムネイル JPEG (幅320px) を生成して上書き

@@ -6,6 +6,7 @@ mod protocol;
 mod scanner;
 mod scene_explorer;
 mod stream_server;
+mod suggest;
 mod updater;
 
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use crate::media::{
 use crate::models::{
     AppStats, CacheCleanupResult, CacheStats, DuplicateGroup, DuplicateSearchOptions, FolderItem,
     PlayVideoPayload, PlayerSizeConfig, SceneExplorerImportResult, SceneExplorerPaths, TagItem,
-    UpdateCheckResult, UpdateConfig, VideoItem, VideoQuery,
+    TagSuggestion, UpdateCheckResult, UpdateConfig, VideoItem, VideoQuery,
 };
 
 pub struct AppState {
@@ -156,6 +157,32 @@ fn start_duplicate_analysis(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
+fn start_multi_thumb_generation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    priority_folder: Option<String>,
+) -> Result<bool, String> {
+    if state
+        .scanning
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let db = state.db.clone();
+    let thumb_dir = state.thumb_dir.clone();
+    let flag = state.scanning.clone();
+    let cancel = state.cancel_scan.clone();
+
+    std::thread::spawn(move || {
+        scanner::run_multi_thumb_generation(app, db, thumb_dir, priority_folder, flag, cancel);
+    });
+
+    Ok(true)
+}
+
+#[tauri::command]
 fn cancel_scan(state: State<'_, AppState>) -> bool {
     if state.scanning.load(Ordering::SeqCst) {
         state.cancel_scan.store(true, Ordering::SeqCst);
@@ -210,6 +237,17 @@ fn delete_tag(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<(),
     state.db.delete_tag(id)?;
     let _ = app.emit("tags-updated", ());
     Ok(())
+}
+
+#[tauri::command]
+async fn suggest_tags_for_video(
+    state: State<'_, AppState>,
+    video_id: i64,
+) -> Result<Vec<TagSuggestion>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || suggest::suggest_tags_for_video(&db, video_id))
+        .await
+        .map_err(|e| format!("タグ提案エラー: {e}"))?
 }
 
 #[tauri::command]
@@ -895,6 +933,7 @@ pub fn run() {
     let db_for_media = db.clone();
     let thumb_dir_for_proto = thumb_dir.clone();
     let transcode_dir_for_proto = transcode_dir.clone();
+    let multi_thumb_limiter = Arc::new(protocol::MultiThumbLimiter::new(4));
 
     let stream_port = stream_server::start_stream_server(db.clone(), transcode_dir.clone());
 
@@ -911,11 +950,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
-        .register_asynchronous_uri_scheme_protocol("thumb", move |_ctx, req, responder| {
+        .register_asynchronous_uri_scheme_protocol("thumb", move |ctx, req, responder| {
+            let app_c = ctx.app_handle().clone();
             let db_c = db_for_thumb.clone();
             let dir_c = thumb_dir_for_proto.clone();
+            let lim_c = multi_thumb_limiter.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let resp = protocol::handle_thumb_protocol(&db_c, &dir_c, req);
+                let resp = protocol::handle_thumb_protocol(&app_c, &db_c, &dir_c, &lim_c, req);
                 responder.respond(resp);
             });
         })
@@ -929,6 +970,7 @@ pub fn run() {
             remove_folder,
             scan_all_folders,
             start_duplicate_analysis,
+            start_multi_thumb_generation,
             cancel_scan,
             is_scanning,
             query_videos,
@@ -936,6 +978,7 @@ pub fn run() {
             create_tag,
             update_tag,
             delete_tag,
+            suggest_tags_for_video,
             assign_tags,
             remove_tags,
             find_duplicates,

@@ -1083,6 +1083,51 @@ body,
   border-bottom: 1px solid var(--border);
 }
 
+.quick-suggest-box {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(59, 130, 246, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.quick-suggest-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #93c5fd;
+}
+
+.quick-suggest-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.quick-suggest-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px dashed rgba(96, 165, 250, 0.55);
+  background: rgba(30, 41, 59, 0.75);
+  color: var(--text-primary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.1s, border-color 0.1s;
+}
+
+.quick-suggest-chip:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.25);
+  border-color: #60a5fa;
+  border-style: solid;
+}
+
 .quick-tag-list {
   flex: 1;
   overflow-y: auto;
