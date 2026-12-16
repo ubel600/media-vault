@@ -110,6 +110,10 @@ export const App: React.FC = () => {
 
   // 選択状態
   const [selectedVideoIds, setSelectedVideoIds] = useState<Set<number>>(new Set());
+  // フィルタ条件から外れて一覧(videos)から消えた後も、選択中・再生中動画のタグ編集を継続するためのキャッシュ
+  const [retainedVideosMap, setRetainedVideosMap] = useState<Record<number, VideoItem>>({});
+  const selectedVideoIdsRef = useRef<Set<number>>(selectedVideoIds);
+  selectedVideoIdsRef.current = selectedVideoIds;
   const lastSelectedIndexRef = useRef<number | null>(null);
   const [inlinePlaying, setInlinePlaying] = useState<{
     video: VideoItem;
@@ -290,10 +294,19 @@ export const App: React.FC = () => {
     return map;
   }, [sortedTags]);
 
-  const selectedVideos = useMemo(
-    () => videos.filter((v) => selectedVideoIds.has(v.id)),
-    [videos, selectedVideoIds]
-  );
+  const selectedVideos = useMemo(() => {
+    const byId = new Map<number, VideoItem>();
+    for (const v of videos) byId.set(v.id, v);
+    const list: VideoItem[] = [];
+    for (const id of selectedVideoIds) {
+      const found =
+        byId.get(id) ??
+        retainedVideosMap[id] ??
+        (inlinePlaying && inlinePlaying.video.id === id ? inlinePlaying.video : undefined);
+      if (found) list.push(found);
+    }
+    return list;
+  }, [videos, selectedVideoIds, retainedVideosMap, inlinePlaying]);
 
   const toggleQuickTagPanel = () => {
     setShowQuickTagPanel((prev) => {
@@ -327,6 +340,34 @@ export const App: React.FC = () => {
       },
     });
     setVideos(list);
+
+    // 選択中の動画がフィルタから外れて list に含まれなくなっても、DB から最新状態を取得して編集を継続できるようにする
+    const selIds = Array.from(selectedVideoIdsRef.current);
+    if (selIds.length > 0) {
+      const inList = new Set(list.map((v) => v.id));
+      const missingIds = selIds.filter((id) => !inList.has(id));
+      if (missingIds.length > 0) {
+        try {
+          const fetched = await invoke<VideoItem[]>("get_videos_by_ids", {
+            videoIds: missingIds,
+          });
+          const nextMap: Record<number, VideoItem> = {};
+          for (const v of fetched) nextMap[v.id] = v;
+          setRetainedVideosMap(nextMap);
+          setInlinePlaying((prev) => {
+            if (!prev) return prev;
+            const updated = nextMap[prev.video.id];
+            return updated ? { ...prev, video: updated } : prev;
+          });
+        } catch {
+          // ignore
+        }
+      } else {
+        setRetainedVideosMap({});
+      }
+    } else {
+      setRetainedVideosMap({});
+    }
   }, [search, selectedTagIds, tagFilterMode, untaggedOnly, selectedFolders, sortBy, sortDir]);
 
   const refreshAll = useCallback(async () => {

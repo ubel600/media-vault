@@ -203,6 +203,20 @@ fn query_videos(state: State<'_, AppState>, query: VideoQuery) -> Result<Vec<Vid
 }
 
 #[tauri::command]
+fn get_videos_by_ids(
+    state: State<'_, AppState>,
+    video_ids: Vec<i64>,
+) -> Result<Vec<VideoItem>, String> {
+    let mut out = Vec::with_capacity(video_ids.len());
+    for id in video_ids {
+        if let Some(v) = state.db.get_video_by_id(id)? {
+            out.push(v);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
 fn list_tags(state: State<'_, AppState>) -> Result<Vec<TagItem>, String> {
     state.db.list_tags()
 }
@@ -960,6 +974,7 @@ pub fn run() {
             cancel_scan,
             is_scanning,
             query_videos,
+            get_videos_by_ids,
             list_tags,
             create_tag,
             update_tag,
