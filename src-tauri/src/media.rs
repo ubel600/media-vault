@@ -13,7 +13,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// 動画として認識する拡張子（小文字）
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "webm", "mov", "mkv", "avi", "wmv", "flv", "ts", "mts", "m2ts", "mpg", "mpeg",
-    "3gp", "ogv",
+    "3gp", "ogv", "rm", "rmvb",
 ];
 
 /// WebView2 の <video> で直接ネイティブ再生しやすい拡張子
@@ -75,7 +75,7 @@ pub fn compute_fast_content_hash(path: &Path) -> Option<String> {
     Some(format!("{size:x}_{h1:016x}{h2:016x}"))
 }
 
-fn hidden_command(program: &str) -> Command {
+pub(crate) fn hidden_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -655,40 +655,33 @@ pub fn prepare_playable_mp4(
     std::fs::create_dir_all(transcode_dir)
         .map_err(|e| format!("キャッシュフォルダ作成失敗: {e}"))?;
     let out_path = transcode_dir.join(format!("{video_id}.mp4"));
-    if out_path.exists() && out_path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-        return Ok(out_path);
-    }
+    // フォールバック変換時は壊れた古いキャッシュを消して確実に再エンコードする
+    let _ = std::fs::remove_file(&out_path);
 
     let tmp_path = transcode_dir.join(format!("{video_id}.tmp.mp4"));
     let bin = resolve_binary("ffmpeg");
 
-    // 1. まず映像コピー + 音声AAC の超高速リマックスを試行
-    let remux = hidden_command(&bin)
-        .args(["-y", "-loglevel", "error", "-i"])
-        .arg(src_path)
-        .args([
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-movflags",
-            "+faststart",
+    let run_transcode = |include_audio: bool| -> Result<bool, String> {
+        let mut cmd = hidden_command(&bin);
+        cmd.args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-fflags",
+            "+genpts+discardcorrupt",
+            "-analyzeduration",
+            "5M",
+            "-probesize",
+            "5M",
+            "-i",
         ])
-        .arg(&tmp_path)
-        .status();
-
-    if remux.map(|s| s.success()).unwrap_or(false) && tmp_path.exists() {
-        let _ = std::fs::rename(&tmp_path, &out_path);
-        return Ok(out_path);
-    }
-
-    // 2. リマックス非対応コーデックなら ultrafast で高速トランスコード
-    let transcode = hidden_command(&bin)
-        .args(["-y", "-loglevel", "error", "-i"])
         .arg(src_path)
         .args([
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v",
             "libx264",
             "-preset",
@@ -697,18 +690,32 @@ pub fn prepare_playable_mp4(
             "23",
             "-pix_fmt",
             "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "160k",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&tmp_path)
-        .status()
-        .map_err(|e| format!("FFmpeg起動失敗: {e}"))?;
+        ]);
+        if include_audio {
+            cmd.args([
+                "-map",
+                "0:a:0?",
+                "-c:a",
+                "aac",
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "-b:a",
+                "160k",
+            ]);
+        } else {
+            cmd.arg("-an");
+        }
+        let status = cmd
+            .args(["-movflags", "+faststart"])
+            .arg(&tmp_path)
+            .status()
+            .map_err(|e| format!("FFmpeg起動失敗: {e}"))?;
+        Ok(status.success() && tmp_path.exists() && tmp_path.metadata().map(|m| m.len() > 0).unwrap_or(false))
+    };
 
-    if transcode.success() && tmp_path.exists() {
+    if run_transcode(true)? || run_transcode(false)? {
         let _ = std::fs::rename(&tmp_path, &out_path);
         Ok(out_path)
     } else {

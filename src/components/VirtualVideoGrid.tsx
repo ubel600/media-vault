@@ -107,15 +107,12 @@ export const VirtualVideoGrid: React.FC<Props> = ({
       : Math.max(1, Math.floor((viewportWidth + gap) / (cardWidth + gap)));
     // 余白を埋めるためにカードが過剰に引き伸ばされないよう上限を設ける
     const filledWidth = (viewportWidth - gap * (cols - 1)) / cols;
-    const actualCardWidth = isMulti5
-      ? viewportWidth
-      : Math.min(cardWidth * 1.25, filledWidth);
     const thumbHeight = isMulti5
-      ? Math.min(
-          Math.round(((viewportWidth - 8) / 5) * (9 / 16)),
-          cardWidth <= 120 ? 78 : cardWidth <= 160 ? 108 : 142
-        )
-      : Math.round((actualCardWidth * 9) / 16);
+      ? Math.min(Math.round((viewportWidth / 5) * (9 / 16)), 112)
+      : Math.round((Math.min(cardWidth * 1.25, filledWidth) * 9) / 16);
+    const actualCardWidth = isMulti5
+      ? Math.min(viewportWidth, Math.round(thumbHeight * (16 / 9) * 5))
+      : Math.min(cardWidth * 1.25, filledWidth);
     const metaHeight =
       !isMulti5 && showAnyBody
         ? (isCompact ? 10 : 14) +

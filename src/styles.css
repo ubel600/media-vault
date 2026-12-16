@@ -537,7 +537,7 @@ body,
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   grid-template-rows: minmax(0, 1fr);
-  gap: 2px;
+  gap: 0;
   background: #05070b;
 }
 

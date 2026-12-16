@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, Pause, Play, Plus, Search, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
 import { TAG_COLORS, TagItem, TagSuggestion, VideoItem, formatDuration, thumbUrl } from "../types";
+import { buildRealtimeStreamUrl, isRealtimeStreamUrl } from "../utils/realtimeStream";
 
 interface Props {
   tags: TagItem[];
@@ -56,6 +57,11 @@ export const QuickTagPanel: React.FC<Props> = ({
   const seekToastTimerRef = useRef<number | null>(null);
   const pendingStartSecRef = useRef<number | null>(null);
   const prevUrlRef = useRef<string | null>(null);
+  const streamOffsetRef = useRef<number>(0);
+  const wheelSeekTimerRef = useRef<number | null>(null);
+  const wheelTargetSecRef = useRef<number | null>(null);
+  const [effectiveSrc, setEffectiveSrc] = useState<string>("");
+  const effectiveBaseUrlRef = useRef<string>("");
 
   const startResizePlayerHeight = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -82,11 +88,57 @@ export const QuickTagPanel: React.FC<Props> = ({
     window.addEventListener("mouseup", onUp);
   };
 
+  const seekRealtimeStreamTo = useCallback((baseUrl: string, targetSec: number) => {
+    const clamped = Math.max(0, targetSec);
+    streamOffsetRef.current = clamped;
+    setCurrentTime(clamped);
+    setEffectiveSrc(buildRealtimeStreamUrl(baseUrl, clamped, Date.now()));
+  }, []);
+
   useEffect(() => {
+    if (wheelSeekTimerRef.current !== null) {
+      window.clearTimeout(wheelSeekTimerRef.current);
+      wheelSeekTimerRef.current = null;
+    }
+    wheelTargetSecRef.current = null;
+
     const url = inlinePlaying?.url ?? null;
     const startSec = inlinePlaying?.startSeconds;
     const isSameUrl = url !== null && url === prevUrlRef.current;
     prevUrlRef.current = url;
+
+    if (!url || !inlinePlaying) {
+      streamOffsetRef.current = 0;
+      pendingStartSecRef.current = null;
+      effectiveBaseUrlRef.current = "";
+      setEffectiveSrc("");
+      setCurrentTime(0);
+      setDuration(0);
+      setIsPlaying(false);
+      return;
+    }
+
+    effectiveBaseUrlRef.current = url;
+
+    if (isRealtimeStreamUrl(url)) {
+      const totalDur = inlinePlaying.video.durationMs > 0 ? inlinePlaying.video.durationMs / 1000 : 0;
+      const target =
+        typeof startSec === "number" && Number.isFinite(startSec)
+          ? totalDur > 0
+            ? Math.max(0, Math.min(totalDur - 0.5, startSec))
+            : Math.max(0, startSec)
+          : 0;
+      streamOffsetRef.current = target;
+      pendingStartSecRef.current = null;
+      setDuration(totalDur);
+      setCurrentTime(target);
+      setIsPlaying(false);
+      setEffectiveSrc(buildRealtimeStreamUrl(url, target, inlinePlaying.seekNonce));
+      return;
+    }
+
+    streamOffsetRef.current = 0;
+    setEffectiveSrc(url);
 
     if (isSameUrl && videoRef.current && videoRef.current.readyState >= 1) {
       if (typeof startSec === "number" && Number.isFinite(startSec)) {
@@ -105,28 +157,50 @@ export const QuickTagPanel: React.FC<Props> = ({
     setCurrentTime(0);
     setDuration(0);
     setIsPlaying(false);
-  }, [inlinePlaying?.url, inlinePlaying?.seekNonce, inlinePlaying?.startSeconds]);
+  }, [inlinePlaying?.url, inlinePlaying?.seekNonce, inlinePlaying?.startSeconds, inlinePlaying?.video.durationMs]);
 
-  const seekToClientX = useCallback((clientX: number) => {
+  const calcRatioFromClientX = useCallback((clientX: number): number | null => {
     const bar = seekBarRef.current;
-    const video = videoRef.current;
-    if (!bar || !video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    if (!bar) return null;
     const rect = bar.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const next = ratio * video.duration;
-    video.currentTime = next;
-    setCurrentTime(next);
+    if (rect.width <= 0) return null;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   }, []);
+
+  const seekToClientX = useCallback(
+    (clientX: number, commitRealtime: boolean) => {
+      const ratio = calcRatioFromClientX(clientX);
+      if (ratio === null) return;
+      const isStream = isRealtimeStreamUrl(effectiveBaseUrlRef.current);
+      if (isStream && inlinePlaying) {
+        const totalDur = duration > 0 ? duration : inlinePlaying.video.durationMs / 1000;
+        if (totalDur <= 0) return;
+        const next = Math.max(0, Math.min(totalDur - 0.5, ratio * totalDur));
+        setCurrentTime(next);
+        if (commitRealtime) {
+          seekRealtimeStreamTo(effectiveBaseUrlRef.current, next);
+        }
+        return;
+      }
+      const video = videoRef.current;
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+      const next = ratio * video.duration;
+      video.currentTime = next;
+      setCurrentTime(next);
+    },
+    [calcRatioFromClientX, duration, inlinePlaying, seekRealtimeStreamTo]
+  );
 
   const handleMiniSeekMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     draggingSeekRef.current = true;
-    seekToClientX(e.clientX);
+    seekToClientX(e.clientX, false);
     const onMove = (ev: MouseEvent) => {
-      if (draggingSeekRef.current) seekToClientX(ev.clientX);
+      if (draggingSeekRef.current) seekToClientX(ev.clientX, false);
     };
-    const onUp = () => {
+    const onUp = (ev: MouseEvent) => {
       draggingSeekRef.current = false;
+      seekToClientX(ev.clientX, true);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -144,44 +218,80 @@ export const QuickTagPanel: React.FC<Props> = ({
   const miniProgressPercent =
     duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
 
-  const handleMiniWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY === 0) return;
-    const video = videoRef.current;
-    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
-    e.preventDefault();
+  const handleMiniWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (e.deltaY === 0 || !inlinePlaying) return;
+      const isStream = isRealtimeStreamUrl(effectiveBaseUrlRef.current);
+      const video = videoRef.current;
+      const totalDur = isStream
+        ? duration > 0
+          ? duration
+          : inlinePlaying.video.durationMs / 1000
+        : video && Number.isFinite(video.duration)
+        ? video.duration
+        : 0;
+      if (totalDur <= 0) return;
+      e.preventDefault();
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
-    const dir = e.deltaY > 0 ? 1 : -1;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
+      const dir = e.deltaY > 0 ? 1 : -1;
 
-    let step: number;
-    let prefix = "";
-    if (e.shiftKey) {
-      step = 1;
-    } else if (relRatio < 1 / 3) {
-      step = Math.max(1, Math.round(video.duration * 0.05));
-      prefix = dir > 0 ? "+5%" : "-5%";
-    } else if (relRatio < 2 / 3) {
-      step = 30;
-    } else {
-      step = 10;
-    }
+      let step: number;
+      let prefix = "";
+      if (e.shiftKey) {
+        step = 1;
+      } else if (relRatio < 1 / 3) {
+        step = Math.max(1, Math.round(totalDur * 0.05));
+        prefix = dir > 0 ? "+5%" : "-5%";
+      } else if (relRatio < 2 / 3) {
+        step = 30;
+      } else {
+        step = 10;
+      }
 
-    const delta = dir * step;
-    const nextTime = Math.max(0, Math.min(video.duration, video.currentTime + delta));
-    video.currentTime = nextTime;
-    const secSign = delta > 0 ? `+${delta}秒` : `${delta}秒`;
-    const label = prefix ? `${prefix} (${secSign})` : secSign;
-    setSeekToast(`${label} (${formatDuration(nextTime * 1000)})`);
+      const delta = dir * step;
+      const basePos = isStream
+        ? wheelTargetSecRef.current ??
+          streamOffsetRef.current + (video ? video.currentTime || 0 : 0)
+        : video
+        ? video.currentTime
+        : 0;
+      const nextTime = Math.max(0, Math.min(totalDur - (isStream ? 0.5 : 0), basePos + delta));
 
-    if (seekToastTimerRef.current !== null) {
-      window.clearTimeout(seekToastTimerRef.current);
-    }
-    seekToastTimerRef.current = window.setTimeout(() => {
-      setSeekToast(null);
-      seekToastTimerRef.current = null;
-    }, 850);
-  }, []);
+      if (isStream) {
+        wheelTargetSecRef.current = nextTime;
+        setCurrentTime(nextTime);
+        if (wheelSeekTimerRef.current !== null) {
+          window.clearTimeout(wheelSeekTimerRef.current);
+        }
+        const baseUrl = effectiveBaseUrlRef.current;
+        wheelSeekTimerRef.current = window.setTimeout(() => {
+          wheelSeekTimerRef.current = null;
+          const target = wheelTargetSecRef.current;
+          wheelTargetSecRef.current = null;
+          if (target !== null) {
+            seekRealtimeStreamTo(baseUrl, target);
+          }
+        }, 220);
+      } else if (video) {
+        video.currentTime = nextTime;
+      }
+
+      const secSign = delta > 0 ? `+${delta}秒` : `${delta}秒`;
+      const label = prefix ? `${prefix} (${secSign})` : secSign;
+      setSeekToast(`${label} (${formatDuration(nextTime * 1000)})`);
+
+      if (seekToastTimerRef.current !== null) {
+        window.clearTimeout(seekToastTimerRef.current);
+      }
+      seekToastTimerRef.current = window.setTimeout(() => {
+        setSeekToast(null);
+        seekToastTimerRef.current = null;
+      }, 850);
+    },
+    [duration, inlinePlaying, seekRealtimeStreamTo]
+  );
 
   const selectedIds = useMemo(
     () => selectedVideos.map((v) => v.id),
@@ -528,9 +638,12 @@ export const QuickTagPanel: React.FC<Props> = ({
               <button
                 className="btn-icon"
                 title="別ウィンドウで開く（現在の再生位置から）"
-                onClick={() =>
-                  onOpenWindowPlay(inlinePlaying.video, videoRef.current?.currentTime)
-                }
+                onClick={() => {
+                  const pos = isRealtimeStreamUrl(effectiveBaseUrlRef.current)
+                    ? streamOffsetRef.current + (videoRef.current?.currentTime ?? 0)
+                    : videoRef.current?.currentTime;
+                  onOpenWindowPlay(inlinePlaying.video, pos);
+                }}
               >
                 <ExternalLink size={12} />
               </button>
@@ -548,17 +661,39 @@ export const QuickTagPanel: React.FC<Props> = ({
               onWheel={handleMiniWheel}
             >
             <video
-              key={inlinePlaying.url}
+              key={effectiveSrc}
               ref={videoRef}
-              src={inlinePlaying.url}
+              src={effectiveSrc}
               className="quick-player-video"
               autoPlay
               playsInline
               onClick={toggleMiniPlayPause}
+              onError={() => {
+                // 直接再生 (/video/<id>) が失敗した場合（HEVC 等）はリアルタイム WebM ストリームへ自動切替
+                if (effectiveBaseUrlRef.current.includes("/video/")) {
+                  const fallbackBase = effectiveBaseUrlRef.current.replace("/video/", "/stream/");
+                  effectiveBaseUrlRef.current = fallbackBase;
+                  const totalDur =
+                    inlinePlaying.video.durationMs > 0
+                      ? inlinePlaying.video.durationMs / 1000
+                      : 0;
+                  setDuration(totalDur);
+                  seekRealtimeStreamTo(fallbackBase, inlinePlaying.startSeconds ?? 0);
+                }
+              }}
               onLoadedMetadata={() => {
                 if (videoRef.current) {
                   videoRef.current.volume = volume;
                   videoRef.current.muted = muted;
+                  if (isRealtimeStreamUrl(effectiveBaseUrlRef.current)) {
+                    const totalDur =
+                      inlinePlaying.video.durationMs > 0
+                        ? inlinePlaying.video.durationMs / 1000
+                        : 0;
+                    setDuration(totalDur);
+                    setCurrentTime(streamOffsetRef.current);
+                    return;
+                  }
                   const dur = videoRef.current.duration || 0;
                   setDuration(dur);
                   if (pendingStartSecRef.current !== null) {
@@ -575,8 +710,13 @@ export const QuickTagPanel: React.FC<Props> = ({
                 }
               }}
               onTimeUpdate={() => {
-                if (videoRef.current && !draggingSeekRef.current) {
-                  setCurrentTime(videoRef.current.currentTime || 0);
+                if (videoRef.current && !draggingSeekRef.current && wheelTargetSecRef.current === null) {
+                  const t = videoRef.current.currentTime || 0;
+                  setCurrentTime(
+                    isRealtimeStreamUrl(effectiveBaseUrlRef.current)
+                      ? streamOffsetRef.current + t
+                      : t
+                  );
                 }
               }}
               onPlay={() => setIsPlaying(true)}

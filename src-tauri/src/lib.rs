@@ -422,19 +422,14 @@ async fn open_player_window(
     let playback_url = if native {
         format!("http://127.0.0.1:{port}/video/{}", video.id)
     } else {
-        // 非対応形式はキャッシュ済みがあればそれを返し、なければプレイヤー側で変換開始
-        let cached = state.transcode_dir.join(format!("{}.mp4", video.id));
-        if cached.exists() {
-            format!("http://127.0.0.1:{port}/transcoded/{}.mp4", video.id)
-        } else {
-            String::new()
-        }
+        // 非対応形式 (.m2ts 等) はディスクキャッシュ不要のリアルタイム fMP4 ストリームで即再生
+        format!("http://127.0.0.1:{port}/stream/{}", video.id)
     };
 
     let payload = PlayVideoPayload {
         video: video.clone(),
         playback_url: playback_url.clone(),
-        needs_transcode: !native && playback_url.is_empty(),
+        needs_transcode: false,
         playlist_ids,
         start_seconds,
     };
@@ -480,7 +475,6 @@ async fn get_inline_playback_url(
     video_id: i64,
 ) -> Result<String, String> {
     let db = state.db.clone();
-    let transcode_dir = state.transcode_dir.clone();
     let port = state.stream_port;
 
     let (path_str, new_count) = tauri::async_runtime::spawn_blocking(move || {
@@ -500,18 +494,8 @@ async fn get_inline_playback_url(
     if is_web_native_video(&path_str) {
         Ok(format!("http://127.0.0.1:{port}/video/{video_id}"))
     } else {
-        let cached = transcode_dir.join(format!("{video_id}.mp4"));
-        if cached.exists() {
-            Ok(format!("http://127.0.0.1:{port}/transcoded/{video_id}.mp4"))
-        } else {
-            // 非対応形式はオンザフライで変換して返す
-            tauri::async_runtime::spawn_blocking(move || {
-                prepare_playable_mp4(video_id, Path::new(&path_str), &transcode_dir)
-            })
-            .await
-            .map_err(|e| format!("変換タスクエラー: {e}"))??;
-            Ok(format!("http://127.0.0.1:{port}/transcoded/{video_id}.mp4"))
-        }
+        // 非対応形式はディスク不要のリアルタイム fMP4 ストリームで即再生
+        Ok(format!("http://127.0.0.1:{port}/stream/{video_id}"))
     }
 }
 

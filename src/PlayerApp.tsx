@@ -25,6 +25,7 @@ import {
   TagItem,
   formatDuration,
 } from "./types";
+import { buildRealtimeStreamUrl, isRealtimeStreamUrl } from "./utils/realtimeStream";
 
 export const PlayerApp: React.FC = () => {
   const [payload, setPayload] = useState<PlayVideoPayload | null>(null);
@@ -60,6 +61,12 @@ export const PlayerApp: React.FC = () => {
   const seekToastTimerRef = useRef<number | null>(null);
   const pendingStartSecRef = useRef<number | null>(null);
   const currentSrcUrlRef = useRef<string>("");
+  const baseUrlRef = useRef<string>("");
+  const streamOffsetRef = useRef<number>(0);
+  const streamSeekTimerRef = useRef<number | null>(null);
+  const streamSeekTargetRef = useRef<number | null>(null);
+  const payloadRef = useRef<PlayVideoPayload | null>(null);
+  payloadRef.current = payload;
 
   const showSeekToast = useCallback((text: string) => {
     setSeekToast(text);
@@ -72,22 +79,74 @@ export const PlayerApp: React.FC = () => {
     }, 850);
   }, []);
 
+  const seekRealtimeStreamTo = useCallback((baseUrl: string, targetSec: number) => {
+    const clamped = Math.max(0, targetSec);
+    streamOffsetRef.current = clamped;
+    setCurrentTime(clamped);
+    const nextUrl = buildRealtimeStreamUrl(baseUrl, clamped, Date.now());
+    currentSrcUrlRef.current = nextUrl;
+    setSrcUrl(nextUrl);
+  }, []);
+
+  const getEffectiveDuration = useCallback((): number => {
+    if (isRealtimeStreamUrl(baseUrlRef.current)) {
+      const ms = payloadRef.current?.video.durationMs ?? 0;
+      return ms > 0 ? ms / 1000 : 0;
+    }
+    const v = videoRef.current;
+    return v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+  }, []);
+
   const seekBy = useCallback(
     (deltaSec: number, labelPrefix?: string) => {
+      const isStream = isRealtimeStreamUrl(baseUrlRef.current);
+      const totalDur = getEffectiveDuration();
       const video = videoRef.current;
-      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
-      const nextTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSec));
-      video.currentTime = nextTime;
+      if (totalDur <= 0) return;
+
+      const basePos = isStream
+        ? streamSeekTargetRef.current ??
+          streamOffsetRef.current + (video ? video.currentTime || 0 : 0)
+        : video
+        ? video.currentTime
+        : 0;
+      const nextTime = Math.max(0, Math.min(totalDur - (isStream ? 0.5 : 0), basePos + deltaSec));
+
+      if (isStream) {
+        streamSeekTargetRef.current = nextTime;
+        setCurrentTime(nextTime);
+        if (streamSeekTimerRef.current !== null) {
+          window.clearTimeout(streamSeekTimerRef.current);
+        }
+        const base = baseUrlRef.current;
+        streamSeekTimerRef.current = window.setTimeout(() => {
+          streamSeekTimerRef.current = null;
+          const target = streamSeekTargetRef.current;
+          streamSeekTargetRef.current = null;
+          if (target !== null) {
+            seekRealtimeStreamTo(base, target);
+          }
+        }, 220);
+      } else if (video) {
+        video.currentTime = nextTime;
+      }
+
       const secSign = deltaSec > 0 ? `+${deltaSec}秒` : `${deltaSec}秒`;
       const label = labelPrefix ? `${labelPrefix} (${secSign})` : secSign;
       showSeekToast(
-        `${label}  (${formatDuration(nextTime * 1000)} / ${formatDuration(video.duration * 1000)})`
+        `${label}  (${formatDuration(nextTime * 1000)} / ${formatDuration(totalDur * 1000)})`
       );
     },
-    [showSeekToast]
+    [getEffectiveDuration, seekRealtimeStreamTo, showSeekToast]
   );
 
   const loadPayload = useCallback(async (next: PlayVideoPayload) => {
+    if (streamSeekTimerRef.current !== null) {
+      window.clearTimeout(streamSeekTimerRef.current);
+      streamSeekTimerRef.current = null;
+    }
+    streamSeekTargetRef.current = null;
+
     setPayload(next);
     setVideoTagIds(next.video.tags ?? []);
     setErrorMsg(null);
@@ -99,6 +158,8 @@ export const PlayerApp: React.FC = () => {
 
     if (next.needsTranscode) {
       pendingStartSecRef.current = startSec;
+      baseUrlRef.current = "";
+      streamOffsetRef.current = 0;
       currentSrcUrlRef.current = "";
       setSrcUrl("");
       setTranscoding(true);
@@ -106,6 +167,7 @@ export const PlayerApp: React.FC = () => {
         const url = await invoke<string>("transcode_video_for_playback", {
           videoId: next.video.id,
         });
+        baseUrlRef.current = url;
         currentSrcUrlRef.current = url;
         setSrcUrl(url);
       } catch (err) {
@@ -113,8 +175,27 @@ export const PlayerApp: React.FC = () => {
       } finally {
         setTranscoding(false);
       }
+    } else if (isRealtimeStreamUrl(next.playbackUrl)) {
+      setTranscoding(false);
+      baseUrlRef.current = next.playbackUrl;
+      const totalDur = next.video.durationMs > 0 ? next.video.durationMs / 1000 : 0;
+      const target =
+        startSec !== null
+          ? totalDur > 0
+            ? Math.max(0, Math.min(totalDur - 0.5, startSec))
+            : Math.max(0, startSec)
+          : 0;
+      streamOffsetRef.current = target;
+      pendingStartSecRef.current = null;
+      setDuration(totalDur);
+      setCurrentTime(target);
+      const url = buildRealtimeStreamUrl(next.playbackUrl, target, Date.now());
+      currentSrcUrlRef.current = url;
+      setSrcUrl(url);
     } else {
       setTranscoding(false);
+      baseUrlRef.current = next.playbackUrl;
+      streamOffsetRef.current = 0;
       if (
         next.playbackUrl === currentSrcUrlRef.current &&
         videoRef.current &&
@@ -314,15 +395,15 @@ export const PlayerApp: React.FC = () => {
     (e: React.WheelEvent<HTMLDivElement>) => {
       if (e.deltaY === 0) return;
       e.preventDefault();
-      const video = videoRef.current;
+      const totalDur = getEffectiveDuration();
       const rect = e.currentTarget.getBoundingClientRect();
       const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
       const dir = e.deltaY > 0 ? 1 : -1;
 
       if (e.shiftKey) {
         seekBy(dir * 1);
-      } else if (relRatio < 1 / 3 && video && Number.isFinite(video.duration) && video.duration > 0) {
-        const step = Math.max(1, Math.round(video.duration * 0.05));
+      } else if (relRatio < 1 / 3 && totalDur > 0) {
+        const step = Math.max(1, Math.round(totalDur * 0.05));
         seekBy(dir * step, dir > 0 ? "+5%" : "-5%");
       } else if (relRatio < 2 / 3) {
         seekBy(dir * 30);
@@ -330,7 +411,7 @@ export const PlayerApp: React.FC = () => {
         seekBy(dir * 10);
       }
     },
-    [seekBy]
+    [getEffectiveDuration, seekBy]
   );
 
   // マウスドラッグでリサイズしたサイズを自動記憶（次回起動時や動画切替時も維持）
@@ -383,9 +464,13 @@ export const PlayerApp: React.FC = () => {
     setErrorMsg(null);
     setTranscoding(true);
     try {
-      const url = await invoke<string>("transcode_video_for_playback", {
+      const rawUrl = await invoke<string>("transcode_video_for_playback", {
         videoId: payload.video.id,
       });
+      const url = `${rawUrl}?v=${Date.now()}`;
+      baseUrlRef.current = url;
+      streamOffsetRef.current = 0;
+      currentSrcUrlRef.current = url;
       setSrcUrl(url);
     } catch (err) {
       setErrorMsg(String(err));
@@ -396,7 +481,10 @@ export const PlayerApp: React.FC = () => {
 
   const handleCaptureThumbnail = async () => {
     if (!payload || !videoRef.current) return;
-    const sec = videoRef.current.currentTime || 0;
+    const rawSec = videoRef.current.currentTime || 0;
+    const sec = isRealtimeStreamUrl(baseUrlRef.current)
+      ? streamOffsetRef.current + rawSec
+      : rawSec;
     try {
       await invoke("set_thumbnail_from_time", {
         videoId: payload.video.id,
@@ -409,27 +497,45 @@ export const PlayerApp: React.FC = () => {
     }
   };
 
-  const seekToClientX = useCallback((clientX: number) => {
-    const bar = seekBarRef.current;
-    const video = videoRef.current;
-    if (!bar || !video || !Number.isFinite(video.duration) || video.duration <= 0) return;
-    const rect = bar.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const next = ratio * video.duration;
-    video.currentTime = next;
-    setCurrentTime(next);
-  }, []);
+  const seekToClientX = useCallback(
+    (clientX: number, commitRealtime: boolean) => {
+      const bar = seekBarRef.current;
+      if (!bar) return;
+      const rect = bar.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+
+      if (isRealtimeStreamUrl(baseUrlRef.current)) {
+        const totalDur = getEffectiveDuration();
+        if (totalDur <= 0) return;
+        const next = Math.max(0, Math.min(totalDur - 0.5, ratio * totalDur));
+        setCurrentTime(next);
+        if (commitRealtime) {
+          seekRealtimeStreamTo(baseUrlRef.current, next);
+        }
+        return;
+      }
+
+      const video = videoRef.current;
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+      const next = ratio * video.duration;
+      video.currentTime = next;
+      setCurrentTime(next);
+    },
+    [getEffectiveDuration, seekRealtimeStreamTo]
+  );
 
   const handleSeekMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     draggingSeekRef.current = true;
-    seekToClientX(e.clientX);
+    seekToClientX(e.clientX, false);
 
     const onMove = (ev: MouseEvent) => {
-      if (draggingSeekRef.current) seekToClientX(ev.clientX);
+      if (draggingSeekRef.current) seekToClientX(ev.clientX, false);
     };
-    const onUp = () => {
+    const onUp = (ev: MouseEvent) => {
       draggingSeekRef.current = false;
+      seekToClientX(ev.clientX, true);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -594,6 +700,12 @@ export const PlayerApp: React.FC = () => {
                 videoRef.current.playbackRate = playbackRate;
                 videoRef.current.volume = volume;
                 videoRef.current.muted = muted;
+                if (isRealtimeStreamUrl(baseUrlRef.current)) {
+                  const totalDur = getEffectiveDuration();
+                  setDuration(totalDur);
+                  setCurrentTime(streamOffsetRef.current);
+                  return;
+                }
                 const dur = videoRef.current.duration || 0;
                 setDuration(dur);
                 if (pendingStartSecRef.current !== null) {
@@ -610,8 +722,17 @@ export const PlayerApp: React.FC = () => {
               }
             }}
             onTimeUpdate={() => {
-              if (videoRef.current && !draggingSeekRef.current) {
-                setCurrentTime(videoRef.current.currentTime || 0);
+              if (
+                videoRef.current &&
+                !draggingSeekRef.current &&
+                streamSeekTargetRef.current === null
+              ) {
+                const t = videoRef.current.currentTime || 0;
+                setCurrentTime(
+                  isRealtimeStreamUrl(baseUrlRef.current)
+                    ? streamOffsetRef.current + t
+                    : t
+                );
               }
             }}
             onPlay={() => setIsPlaying(true)}
@@ -623,6 +744,16 @@ export const PlayerApp: React.FC = () => {
               }
             }}
             onError={(e) => {
+              // 直接再生 (/video/<id>) が失敗した場合（HEVC 等の非対応コーデック）はリアルタイム WebM ストリームへ自動切替
+              if (baseUrlRef.current.includes("/video/")) {
+                const fallbackBase = baseUrlRef.current.replace("/video/", "/stream/");
+                baseUrlRef.current = fallbackBase;
+                const startSec = pendingStartSecRef.current ?? 0;
+                pendingStartSecRef.current = null;
+                setDuration(getEffectiveDuration());
+                seekRealtimeStreamTo(fallbackBase, startSec);
+                return;
+              }
               const err = e.currentTarget.error;
               const detail = err ? ` (code: ${err.code})` : "";
               const codecInfo = payload?.video.codec

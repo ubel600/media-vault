@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { CheckCircle2, RefreshCw, Settings, Trash2, X } from "lucide-react";
+import { CheckCircle2, FileUp, RefreshCw, Settings, Trash2, X } from "lucide-react";
 import { CacheCleanupResult, CacheStats, formatBytes } from "../types";
 
 interface Props {
   onClose: () => void;
+  onOpenSceneExplorer: () => void;
 }
 
-export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
+export const MaintenanceModal: React.FC<Props> = ({
+  onClose,
+  onOpenSceneExplorer,
+}) => {
   const [stats, setStats] = useState<CacheStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [cleaning, setCleaning] = useState(false);
@@ -64,7 +68,7 @@ export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
         <div className="modal-header">
           <div className="modal-title">
             <Settings size={16} />
-            キャッシュ・メンテナンス
+            設定・メンテナンス
           </div>
           <button className="btn-icon" onClick={onClose} disabled={cleaning}>
             <X size={16} />
@@ -172,6 +176,30 @@ export const MaintenanceModal: React.FC<Props> = ({ onClose }) => {
               {result.deletedFiles}件を削除し、{formatBytes(result.freedBytes)} を解放しました
             </div>
           )}
+
+          <div
+            style={{
+              marginTop: 6,
+              paddingTop: 12,
+              borderTop: "1px solid var(--border)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              SceneExplorer からタグと再生回数を取込
+            </div>
+            <button
+              className="btn btn-sm"
+              disabled={cleaning}
+              onClick={onOpenSceneExplorer}
+              title="SceneExplorer の db.sqlite3 / .scexd からタグと再生回数をインポート"
+            >
+              <FileUp size={13} /> SceneExplorer 取込
+            </button>
+          </div>
         </div>
 
         <div className="modal-footer">

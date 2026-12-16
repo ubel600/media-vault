@@ -8,7 +8,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FileUp,
   Film,
   FolderOpen,
   FolderPlus,
@@ -138,22 +137,71 @@ export const App: React.FC = () => {
     return saved === null ? true : saved === "1";
   });
 
-  // 左右パネルの幅（ドラッグで変更・永続化）
+  // 左右パネルの幅（ドラッグで変更・永続化。右パネルは1枚表示と5枚表示で別々に保持）
   const [leftWidth, setLeftWidth] = useState<number>(() => {
     const n = Number(localStorage.getItem("mv_left_width"));
     return Number.isFinite(n) && n >= 180 && n <= 480 ? n : 268;
   });
-  const [rightWidth, setRightWidth] = useState<number>(() => {
+  const calcAutoMulti5RightWidth = useCallback((leftW: number) => {
+    // 5枚サムネ最適幅 (112px高さ × 16:9 × 5枚 ≒ 996px) + グリッド左右余白・スクロールバー分
+    const idealMulti5MainWidth = Math.round(112 * (16 / 9) * 5) + 46;
+    const available = window.innerWidth - leftW - 10 - idealMulti5MainWidth;
+    return Math.max(360, Math.min(960, Math.round(available)));
+  }, []);
+  const [rightWidthSingle, setRightWidthSingle] = useState<number>(() => {
     const n = Number(localStorage.getItem("mv_right_width"));
-    return Number.isFinite(n) && n >= 180 && n <= 720 ? n : 260;
+    return Number.isFinite(n) && n >= 180 && n <= 1000 ? n : 260;
   });
+  const [rightWidthMulti5, setRightWidthMulti5] = useState<number>(() => {
+    const n = Number(localStorage.getItem("mv_right_width_multi5"));
+    if (Number.isFinite(n) && n >= 180 && n <= 1000) return n;
+    const savedLeft = Number(localStorage.getItem("mv_left_width"));
+    const lw = Number.isFinite(savedLeft) && savedLeft >= 180 && savedLeft <= 480 ? savedLeft : 268;
+    const idealMulti5MainWidth = Math.round(112 * (16 / 9) * 5) + 46;
+    return Math.max(360, Math.min(960, Math.round(window.innerWidth - lw - 10 - idealMulti5MainWidth)));
+  });
+  const activeRightWidth = thumbMode === "multi5" ? rightWidthMulti5 : rightWidthSingle;
   const [draggingSide, setDraggingSide] = useState<"left" | "right" | null>(null);
+
+  // 左サイドバー内のフォルダ一覧高さ（ドラッグで変更・永続化）
+  const [folderListHeight, setFolderListHeight] = useState<number>(() => {
+    const n = Number(localStorage.getItem("mv_folder_list_height"));
+    return Number.isFinite(n) && n >= 60 && n <= 800 ? n : 160;
+  });
+  const [draggingFolderHeight, setDraggingFolderHeight] = useState(false);
+
+  const startResizeFolderHeight = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const initial = folderListHeight;
+    const maxH = Math.max(160, window.innerHeight - 280);
+    setDraggingFolderHeight(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const dy = ev.clientY - startY;
+      const next = Math.max(60, Math.min(maxH, initial + dy));
+      setFolderListHeight(next);
+    };
+
+    const onUp = (ev: MouseEvent) => {
+      const dy = ev.clientY - startY;
+      const next = Math.max(60, Math.min(maxH, initial + dy));
+      localStorage.setItem("mv_folder_list_height", String(next));
+      setDraggingFolderHeight(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const startResize = (side: "left" | "right", e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const initial = side === "left" ? leftWidth : rightWidth;
-    const maxW = side === "right" ? 720 : 480;
+    const initial = side === "left" ? leftWidth : activeRightWidth;
+    const maxW = side === "right" ? 1000 : 480;
+    const isMulti5Now = thumbMode === "multi5";
     setDraggingSide(side);
 
     const onMove = (ev: MouseEvent) => {
@@ -164,8 +212,10 @@ export const App: React.FC = () => {
       );
       if (side === "left") {
         setLeftWidth(next);
+      } else if (isMulti5Now) {
+        setRightWidthMulti5(next);
       } else {
-        setRightWidth(next);
+        setRightWidthSingle(next);
       }
     };
 
@@ -176,7 +226,11 @@ export const App: React.FC = () => {
         Math.min(maxW, side === "left" ? initial + dx : initial - dx)
       );
       localStorage.setItem(
-        side === "left" ? "mv_left_width" : "mv_right_width",
+        side === "left"
+          ? "mv_left_width"
+          : isMulti5Now
+          ? "mv_right_width_multi5"
+          : "mv_right_width",
         String(next)
       );
       setDraggingSide(null);
@@ -578,7 +632,10 @@ export const App: React.FC = () => {
                 <FolderPlus size={11} /> 追加
               </button>
             </div>
-            <div className="sidebar-folders-list">
+            <div
+              className="sidebar-folders-list"
+              style={{ height: folderListHeight, maxHeight: "none" }}
+            >
               <div
                 className={`nav-item ${selectedFolders.length === 0 ? "active" : ""}`}
                 onClick={() => setSelectedFolders([])}
@@ -615,6 +672,18 @@ export const App: React.FC = () => {
               })}
             </div>
           </div>
+
+          {/* フォルダとタグの高さリサイズハンドル */}
+          <div
+            className={`panel-resizer-h ${draggingFolderHeight ? "dragging" : ""}`}
+            style={{ margin: "-6px -4px" }}
+            onMouseDown={startResizeFolderHeight}
+            onDoubleClick={() => {
+              setFolderListHeight(160);
+              localStorage.setItem("mv_folder_list_height", "160");
+            }}
+            title="ドラッグでフォルダとタグの高さを調整（ダブルクリックで初期高さに戻す）"
+          />
 
           {/* タグ一覧（ここだけ独立スクロール） */}
           <div className="sidebar-tags-section">
@@ -720,15 +789,8 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* オンラインアップデート・外部取込 */}
+          {/* オンラインアップデート・設定 */}
           <div className="sidebar-section" style={{ paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-            <button
-              className="btn"
-              onClick={() => setShowSceneExplorerModal(true)}
-              title="SceneExplorer の db.sqlite3 / .scexd からタグと再生回数をインポート"
-            >
-              <FileUp size={13} /> SceneExplorer 取込
-            </button>
             <div style={{ display: "flex", gap: 6 }}>
               <button
                 className={`btn ${updateInfo?.updateAvailable ? "btn-primary" : ""}`}
@@ -744,7 +806,7 @@ export const App: React.FC = () => {
                 className="btn"
                 style={{ padding: "6px 8px" }}
                 onClick={() => setShowMaintenanceModal(true)}
-                title="キャッシュ・メンテナンス（孤立キャッシュ削除）"
+                title="設定・メンテナンス（キャッシュ削除 / SceneExplorer 取込）"
               >
                 <Settings size={14} />
               </button>
@@ -836,23 +898,33 @@ export const App: React.FC = () => {
               color: "var(--text-muted)",
             }}
           >
-            <button
-              className={`btn btn-sm ${thumbMode === "single" ? "btn-primary" : ""}`}
-              style={{ padding: "3px 6px" }}
-              onClick={() => {
-                setThumbMode("single");
-                localStorage.setItem("mv_thumb_mode", "single");
-              }}
-              title="1動画につきサムネイル1枚表示"
-            >
-              1枚
-            </button>
+            {THUMB_SIZE_LEVELS.map((lv, idx) => (
+              <button
+                key={lv.label}
+                className={`btn btn-sm ${
+                  thumbMode === "single" && thumbLevel === idx ? "btn-primary" : ""
+                }`}
+                style={{ padding: "3px 6px", minWidth: 28 }}
+                onClick={() => {
+                  setThumbMode("single");
+                  localStorage.setItem("mv_thumb_mode", "single");
+                  setThumbLevel(idx);
+                  localStorage.setItem("mv_thumb_level_v2", String(idx));
+                }}
+                title={`1枚サムネイル表示（サイズ: ${lv.label}）`}
+              >
+                {lv.label}
+              </button>
+            ))}
             <button
               className={`btn btn-sm ${thumbMode === "multi5" ? "btn-primary" : ""}`}
               style={{ padding: "3px 6px" }}
               onClick={() => {
                 setThumbMode("multi5");
                 localStorage.setItem("mv_thumb_mode", "multi5");
+                if (!localStorage.getItem("mv_right_width_multi5")) {
+                  setRightWidthMulti5(calcAutoMulti5RightWidth(leftWidth));
+                }
               }}
               title="1動画につき5シーンのサムネイルを横並び表示"
             >
@@ -869,30 +941,6 @@ export const App: React.FC = () => {
                 一括生成
               </button>
             )}
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 3,
-              fontSize: 11,
-              color: "var(--text-muted)",
-            }}
-          >
-            {THUMB_SIZE_LEVELS.map((lv, idx) => (
-              <button
-                key={lv.label}
-                className={`btn btn-sm ${thumbLevel === idx ? "btn-primary" : ""}`}
-                style={{ padding: "3px 6px", minWidth: 28 }}
-                onClick={() => {
-                  setThumbLevel(idx);
-                  localStorage.setItem("mv_thumb_level_v2", String(idx));
-                }}
-              >
-                {lv.label}
-              </button>
-            ))}
           </div>
 
           <button
@@ -1056,8 +1104,14 @@ export const App: React.FC = () => {
             className={`panel-resizer ${draggingSide === "right" ? "dragging" : ""}`}
             onMouseDown={(e) => startResize("right", e)}
             onDoubleClick={() => {
-              setRightWidth(260);
-              localStorage.setItem("mv_right_width", "260");
+              if (thumbMode === "multi5") {
+                const autoW = calcAutoMulti5RightWidth(leftWidth);
+                setRightWidthMulti5(autoW);
+                localStorage.removeItem("mv_right_width_multi5");
+              } else {
+                setRightWidthSingle(260);
+                localStorage.setItem("mv_right_width", "260");
+              }
             }}
             title="ドラッグで幅変更（ダブルクリックで初期幅に戻す）"
           />
@@ -1065,7 +1119,7 @@ export const App: React.FC = () => {
             tags={sortedTags}
             selectedVideos={selectedVideos}
             thumbVersions={thumbVersions}
-            width={rightWidth}
+            width={activeRightWidth}
             search={search}
             onSearchChange={setSearch}
             inlinePlaying={inlinePlaying}
@@ -1302,9 +1356,15 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* キャッシュ・メンテナンスモーダル */}
+      {/* 設定・メンテナンスモーダル */}
       {showMaintenanceModal && (
-        <MaintenanceModal onClose={() => setShowMaintenanceModal(false)} />
+        <MaintenanceModal
+          onClose={() => setShowMaintenanceModal(false)}
+          onOpenSceneExplorer={() => {
+            setShowMaintenanceModal(false);
+            setShowSceneExplorerModal(true);
+          }}
+        />
       )}
     </div>
   );
