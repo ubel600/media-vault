@@ -84,6 +84,7 @@ export interface PlayVideoPayload {
   playbackUrl: string;
   needsTranscode: boolean;
   playlistIds: number[];
+  startSeconds?: number | null;
 }
 
 export interface AppStats {

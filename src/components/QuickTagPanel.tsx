@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ExternalLink, Pause, Play, Plus, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
+import { Check, ExternalLink, Pause, Play, Plus, Search, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
 import { TAG_COLORS, TagItem, TagSuggestion, VideoItem, formatDuration, thumbUrl } from "../types";
 
 interface Props {
@@ -8,9 +8,16 @@ interface Props {
   selectedVideos: VideoItem[];
   thumbVersions: Record<number, number>;
   width: number;
-  inlinePlaying: { video: VideoItem; url: string } | null;
+  search: string;
+  onSearchChange: (val: string) => void;
+  inlinePlaying: {
+    video: VideoItem;
+    url: string;
+    startSeconds?: number;
+    seekNonce: number;
+  } | null;
   onStopInlinePlay: () => void;
-  onOpenWindowPlay: (video: VideoItem) => void;
+  onOpenWindowPlay: (video: VideoItem, startSeconds?: number) => void;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
@@ -20,6 +27,8 @@ export const QuickTagPanel: React.FC<Props> = ({
   selectedVideos,
   thumbVersions,
   width,
+  search,
+  onSearchChange,
   inlinePlaying,
   onStopInlinePlay,
   onOpenWindowPlay,
@@ -45,6 +54,8 @@ export const QuickTagPanel: React.FC<Props> = ({
   const seekBarRef = useRef<HTMLDivElement | null>(null);
   const draggingSeekRef = useRef(false);
   const seekToastTimerRef = useRef<number | null>(null);
+  const pendingStartSecRef = useRef<number | null>(null);
+  const prevUrlRef = useRef<string | null>(null);
 
   const startResizePlayerHeight = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -72,10 +83,29 @@ export const QuickTagPanel: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    const url = inlinePlaying?.url ?? null;
+    const startSec = inlinePlaying?.startSeconds;
+    const isSameUrl = url !== null && url === prevUrlRef.current;
+    prevUrlRef.current = url;
+
+    if (isSameUrl && videoRef.current && videoRef.current.readyState >= 1) {
+      if (typeof startSec === "number" && Number.isFinite(startSec)) {
+        const dur = videoRef.current.duration || 0;
+        const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.1, startSec)) : Math.max(0, startSec);
+        videoRef.current.currentTime = clamped;
+        setCurrentTime(clamped);
+        videoRef.current.play().catch(() => {});
+      }
+      pendingStartSecRef.current = null;
+      return;
+    }
+
+    pendingStartSecRef.current =
+      typeof startSec === "number" && Number.isFinite(startSec) ? startSec : null;
     setCurrentTime(0);
     setDuration(0);
     setIsPlaying(false);
-  }, [inlinePlaying?.url]);
+  }, [inlinePlaying?.url, inlinePlaying?.seekNonce, inlinePlaying?.startSeconds]);
 
   const seekToClientX = useCallback((clientX: number) => {
     const bar = seekBarRef.current;
@@ -279,6 +309,43 @@ export const QuickTagPanel: React.FC<Props> = ({
 
   return (
     <aside className="quick-tag-panel" style={{ width }}>
+      {/* 最上部: 動画ファイル検索 */}
+      <div
+        style={{
+          padding: "8px 10px",
+          borderBottom: "1px solid var(--border)",
+          background: "var(--bg-panel)",
+        }}
+      >
+        <div className="search-box" style={{ maxWidth: "none", minWidth: 0 }}>
+          <Search size={13} />
+          <input
+            className="input search-input"
+            style={{ paddingRight: search ? 26 : 10, fontSize: 12 }}
+            placeholder="ファイル名・パスで検索..."
+            value={search}
+            onChange={(e) => onSearchChange(e.target.value)}
+          />
+          {search && (
+            <button
+              type="button"
+              className="btn-icon"
+              onClick={() => onSearchChange("")}
+              title="検索をクリア"
+              style={{
+                position: "absolute",
+                right: 4,
+                top: "50%",
+                transform: "translateY(-50%)",
+                padding: 2,
+              }}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className="quick-tag-header">
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
           <Tag size={14} />
@@ -460,8 +527,10 @@ export const QuickTagPanel: React.FC<Props> = ({
               </span>
               <button
                 className="btn-icon"
-                title="別ウィンドウで開く"
-                onClick={() => onOpenWindowPlay(inlinePlaying.video)}
+                title="別ウィンドウで開く（現在の再生位置から）"
+                onClick={() =>
+                  onOpenWindowPlay(inlinePlaying.video, videoRef.current?.currentTime)
+                }
               >
                 <ExternalLink size={12} />
               </button>
@@ -490,8 +559,19 @@ export const QuickTagPanel: React.FC<Props> = ({
                 if (videoRef.current) {
                   videoRef.current.volume = volume;
                   videoRef.current.muted = muted;
-                  setDuration(videoRef.current.duration || 0);
-                  setCurrentTime(videoRef.current.currentTime || 0);
+                  const dur = videoRef.current.duration || 0;
+                  setDuration(dur);
+                  if (pendingStartSecRef.current !== null) {
+                    const target =
+                      dur > 0
+                        ? Math.max(0, Math.min(dur - 0.1, pendingStartSecRef.current))
+                        : Math.max(0, pendingStartSecRef.current);
+                    videoRef.current.currentTime = target;
+                    pendingStartSecRef.current = null;
+                    setCurrentTime(target);
+                  } else {
+                    setCurrentTime(videoRef.current.currentTime || 0);
+                  }
                 }
               }}
               onTimeUpdate={() => {

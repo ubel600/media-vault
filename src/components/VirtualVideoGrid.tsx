@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Film } from "lucide-react";
+import { Film, Folder } from "lucide-react";
 import {
   CardDisplayOptions,
   TagItem,
@@ -7,7 +7,6 @@ import {
   formatBytes,
   formatDuration,
   multiThumbUrl,
-  resolutionBadge,
   thumbUrl,
 } from "../types";
 
@@ -19,16 +18,38 @@ interface Props {
   thumbMode: "single" | "multi5";
   displayOptions: CardDisplayOptions;
   selectedIds: Set<number>;
-  inlinePlayingVideoId: number | null;
   onSelect: (video: VideoItem, event: React.MouseEvent) => void;
-  onInlinePlay: (video: VideoItem) => void;
-  onPlay: (video: VideoItem) => void;
+  onInlinePlay: (video: VideoItem, startSeconds?: number) => void;
+  onPlay: (video: VideoItem, startSeconds?: number) => void;
   onContextMenu: (video: VideoItem, event: React.MouseEvent) => void;
 }
 
 const GAP = 12;
 const OVERSCAN_ROWS = 2;
 const SCENE_SLOTS = [0, 1, 2, 3, 4] as const;
+// 1枚目クリック時は0秒（先頭）から開始、2〜5枚目はそれぞれのシーン位置から開始
+const SCENE_CLICK_RATIOS = [0, 0.3, 0.5, 0.7, 0.9] as const;
+
+function calcClickedStartSeconds(
+  isMulti5: boolean,
+  video: VideoItem,
+  event: React.MouseEvent<HTMLDivElement>
+): number | undefined {
+  if (!isMulti5 || video.durationMs <= 0) return undefined;
+  const rect = event.currentTarget.getBoundingClientRect();
+  if (rect.width <= 0) return undefined;
+  const relX = Math.max(0, Math.min(0.9999, (event.clientX - rect.left) / rect.width));
+  const slot = Math.min(4, Math.max(0, Math.floor(relX * 5)));
+  return (video.durationMs / 1000) * SCENE_CLICK_RATIOS[slot];
+}
+
+function getParentFolderName(videoPath: string, fallbackFolderPath: string): string {
+  const parts = videoPath.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) {
+    return parts[parts.length - 2];
+  }
+  return fallbackFolderPath.split(/[\\/]/).filter(Boolean).pop() || fallbackFolderPath;
+}
 
 export const VirtualVideoGrid: React.FC<Props> = ({
   videos,
@@ -38,7 +59,6 @@ export const VirtualVideoGrid: React.FC<Props> = ({
   thumbMode,
   displayOptions,
   selectedIds,
-  inlinePlayingVideoId,
   onSelect,
   onInlinePlay,
   onPlay,
@@ -76,16 +96,12 @@ export const VirtualVideoGrid: React.FC<Props> = ({
     });
   };
 
-  const showAnyBody =
-    displayOptions.showFilename ||
-    displayOptions.showMeta ||
-    displayOptions.showTags;
-
   const isMulti5 = thumbMode === "multi5";
   const isCompact = !isMulti5 && cardWidth <= 130;
+  const showAnyBody = !isMulti5 && (displayOptions.showMeta || displayOptions.showTags);
 
   const layout = useMemo(() => {
-    const gap = isCompact ? 8 : GAP;
+    const gap = isMulti5 ? 4 : isCompact ? 8 : GAP;
     const cols = isMulti5
       ? 1
       : Math.max(1, Math.floor((viewportWidth + gap) / (cardWidth + gap)));
@@ -100,12 +116,12 @@ export const VirtualVideoGrid: React.FC<Props> = ({
           cardWidth <= 120 ? 78 : cardWidth <= 160 ? 108 : 142
         )
       : Math.round((actualCardWidth * 9) / 16);
-    const metaHeight = showAnyBody
-      ? (isCompact ? 10 : 14) +
-        (displayOptions.showFilename ? (isCompact ? 17 : 20) : 0) +
-        (displayOptions.showMeta ? (isCompact ? 15 : 18) : 0) +
-        (displayOptions.showTags ? (isCompact ? 19 : 22) : 0)
-      : 0;
+    const metaHeight =
+      !isMulti5 && showAnyBody
+        ? (isCompact ? 10 : 14) +
+          (displayOptions.showMeta ? (isCompact ? 15 : 18) : 0) +
+          (displayOptions.showTags ? (isCompact ? 19 : 22) : 0)
+        : 0;
     const cardHeight = thumbHeight + metaHeight;
     const rowHeight = cardHeight + gap;
     const totalRows = Math.ceil(videos.length / cols);
@@ -137,7 +153,6 @@ export const VirtualVideoGrid: React.FC<Props> = ({
     isCompact,
     videos.length,
     showAnyBody,
-    displayOptions.showFilename,
     displayOptions.showMeta,
     displayOptions.showTags,
   ]);
@@ -165,7 +180,6 @@ export const VirtualVideoGrid: React.FC<Props> = ({
       <div className="grid-spacer" style={{ height: `${layout.totalHeight}px` }}>
         {visibleItems.map(({ video, top, left }) => {
           const isSelected = selectedIds.has(video.id);
-          const resLabel = resolutionBadge(video.width, video.height);
           return (
             <div
               key={video.id}
@@ -179,8 +193,11 @@ export const VirtualVideoGrid: React.FC<Props> = ({
               onClick={(e) => {
                 onSelect(video, e);
                 if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
-                  onInlinePlay(video);
+                  onInlinePlay(video, calcClickedStartSeconds(isMulti5, video, e));
                 }
+              }}
+              onDoubleClick={(e) => {
+                onPlay(video, calcClickedStartSeconds(isMulti5, video, e));
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -222,56 +239,107 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                   </div>
                 )}
 
-                {displayOptions.showBadges && resLabel && (
-                  <span className="thumb-badge-res">{resLabel}</span>
-                )}
-                {displayOptions.showBadges && (
-                  <span className="thumb-badge-duration">
-                    {formatDuration(video.durationMs)}
-                  </span>
-                )}
+                {isMulti5 ? (
+                  <>
+                    {displayOptions.showFilename || displayOptions.showMeta ? (
+                      <div className="thumb-overlay-top">
+                        {displayOptions.showFilename && (
+                          <span
+                            className="thumb-overlay-badge thumb-overlay-title"
+                            title={video.path}
+                          >
+                            {video.filename}
+                          </span>
+                        )}
+                        {displayOptions.showMeta && (
+                          <span className="thumb-overlay-badge thumb-overlay-top-right">
+                            <span
+                              style={{
+                                color: video.playCount > 0 ? "#93c5fd" : undefined,
+                                fontWeight: video.playCount > 0 ? 600 : 400,
+                              }}
+                            >
+                              ▶ {video.playCount}回
+                            </span>
+                            <span style={{ opacity: 0.55 }}> / </span>
+                            <span className="thumb-overlay-duration-text">
+                              {formatDuration(video.durationMs)}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
 
-                {/* 右上: 別ウィンドウで再生 */}
-                <button
-                  type="button"
-                  className={`thumb-corner-btn thumb-btn-top-right ${
-                    inlinePlayingVideoId === video.id ? "always-visible" : ""
-                  }`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onPlay(video);
-                  }}
-                  title="別ウィンドウで再生"
-                >
-                  <ExternalLink size={13} />
-                </button>
+                    {displayOptions.showTags || displayOptions.showMeta ? (
+                      <div className="thumb-overlay-bottom">
+                        {displayOptions.showTags && (
+                          <div className="thumb-overlay-tags-group">
+                            <span
+                              className="thumb-overlay-tag thumb-overlay-folder"
+                              title={`フォルダ: ${video.path}`}
+                            >
+                              <Folder size={10} />
+                              {getParentFolderName(video.path, video.folderPath)}
+                            </span>
+                            {video.tags.slice(0, 8).map((tid) => {
+                              const tag = tagsMap.get(tid);
+                              if (!tag) return null;
+                              return (
+                                <span
+                                  key={tid}
+                                  className="thumb-overlay-tag"
+                                  style={{ borderLeft: `3px solid ${tag.color}` }}
+                                >
+                                  {tag.name}
+                                </span>
+                              );
+                            })}
+                            {video.tags.length > 8 && (
+                              <span className="thumb-overlay-tag">
+                                +{video.tags.length - 8}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {displayOptions.showMeta && (
+                          <span className="thumb-overlay-badge thumb-overlay-bottom-right">
+                            {video.width > 0
+                              ? `${video.width}×${video.height}`
+                              : "解析待ち"}
+                            {" / "}
+                            {formatBytes(video.size)}
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  displayOptions.showMeta && (
+                    <span className="thumb-badge-duration">
+                      {formatDuration(video.durationMs)}
+                    </span>
+                  )
+                )}
               </div>
 
-              {showAnyBody && (
+              {!isMulti5 && showAnyBody && (
                 <div
                   className="card-body"
                   style={isCompact ? { padding: "4px 6px", gap: 3 } : undefined}
                 >
-                  {displayOptions.showFilename && (
-                    <div
-                      className="card-title"
-                      style={isCompact ? { fontSize: 11 } : undefined}
-                      title={video.path}
-                    >
-                      {video.filename}
-                    </div>
-                  )}
                   {displayOptions.showMeta && (
                     <div
                       className="card-meta"
                       style={isCompact ? { fontSize: 10 } : undefined}
                     >
-                      <span>
-                        {isCompact
-                          ? `▶ ${video.playCount}`
-                          : video.width > 0
-                          ? `${video.width}×${video.height}`
-                          : "解析待ち"}
+                      <span
+                        title="再生回数"
+                        style={{
+                          color: video.playCount > 0 ? "#93c5fd" : undefined,
+                          fontWeight: video.playCount > 0 ? 600 : 400,
+                        }}
+                      >
+                        {isCompact ? `▶ ${video.playCount}` : `▶ ${video.playCount}回`}
                       </span>
                       <span
                         style={{
@@ -281,14 +349,10 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                         }}
                       >
                         {!isCompact && (
-                          <span
-                            title="再生回数"
-                            style={{
-                              color: video.playCount > 0 ? "#93c5fd" : undefined,
-                              fontWeight: video.playCount > 0 ? 600 : 400,
-                            }}
-                          >
-                            ▶ {video.playCount}回
+                          <span>
+                            {video.width > 0
+                              ? `${video.width}×${video.height}`
+                              : "解析待ち"}
                           </span>
                         )}
                         <span>{formatBytes(video.size)}</span>
@@ -297,6 +361,18 @@ export const VirtualVideoGrid: React.FC<Props> = ({
                   )}
                   {displayOptions.showTags && (
                     <div className="card-tags">
+                      <span
+                        className="tag-chip"
+                        style={{
+                          background: "rgba(148, 163, 184, 0.14)",
+                          color: "#cbd5e1",
+                          border: "1px solid rgba(148, 163, 184, 0.25)",
+                        }}
+                        title={`フォルダ: ${video.path}`}
+                      >
+                        <Folder size={10} />
+                        {getParentFolderName(video.path, video.folderPath)}
+                      </span>
                       {video.tags.slice(0, 4).map((tid) => {
                         const tag = tagsMap.get(tid);
                         if (!tag) return null;

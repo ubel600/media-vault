@@ -406,6 +406,7 @@ async fn open_player_window(
     state: State<'_, AppState>,
     video_id: i64,
     playlist_ids: Vec<i64>,
+    start_seconds: Option<f64>,
 ) -> Result<PlayVideoPayload, String> {
     if let Ok(new_count) = state.db.increment_play_count(video_id) {
         let _ = app.emit("play-count-updated", (video_id, new_count));
@@ -435,6 +436,7 @@ async fn open_player_window(
         playback_url: playback_url.clone(),
         needs_transcode: !native && playback_url.is_empty(),
         playlist_ids,
+        start_seconds,
     };
 
     {

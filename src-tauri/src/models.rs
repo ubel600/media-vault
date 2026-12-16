@@ -116,6 +116,7 @@ pub struct PlayVideoPayload {
     pub playback_url: String,
     pub needs_transcode: bool,
     pub playlist_ids: Vec<i64>,
+    pub start_seconds: Option<f64>,
 }
 
 /// アプリ全体の統計情報

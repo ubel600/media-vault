@@ -334,11 +334,13 @@ body,
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 16px;
+  gap: 6px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-sidebar);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  flex-shrink: 0;
 }
 
 .search-box {
@@ -393,7 +395,7 @@ body,
   overflow-y: auto;
   overflow-x: hidden;
   position: relative;
-  padding: 14px 16px;
+  padding: 8px 16px;
 }
 
 .grid-spacer {
@@ -457,14 +459,14 @@ body,
 
 .thumb-badge-duration {
   position: absolute;
-  left: 6px;
-  bottom: 6px;
+  left: 2px;
+  bottom: 2px;
   background: rgba(0, 0, 0, 0.78);
   color: #fff;
   font-size: 11px;
   font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
@@ -551,6 +553,102 @@ body,
   display: block;
 }
 
+/* 5枚サムネイル用オーバーレイ（左上: ファイル名 / 右上: 再生回数・時間 / 左下: タグ / 右下: 解像度・サイズ） */
+.thumb-overlay-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+
+.thumb-overlay-bottom {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+
+.thumb-overlay-tags-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.thumb-overlay-badge {
+  background: rgba(0, 0, 0, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f1f5f9;
+  font-size: 10.5px;
+  line-height: 1.25;
+  padding: 0 5px;
+  border-radius: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.thumb-overlay-title {
+  font-weight: 500;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.thumb-overlay-top-right {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+
+.thumb-overlay-duration-text {
+  font-weight: 600;
+  color: #fff;
+}
+
+.thumb-overlay-bottom-right {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.thumb-overlay-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 0 5px;
+  border-radius: 3px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.thumb-overlay-folder {
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.85);
+}
+
 .card-body {
   padding: 8px 10px;
   display: flex;
@@ -600,8 +698,8 @@ body,
 
 /* ステータスバー */
 .status-bar {
-  height: 30px;
-  padding: 0 16px;
+  height: 32px;
+  padding: 0 14px;
   border-top: 1px solid var(--border);
   background: var(--bg-sidebar);
   display: flex;
@@ -610,20 +708,30 @@ body,
   font-size: 11px;
   color: var(--text-secondary);
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .progress-track {
-  width: 180px;
-  height: 6px;
+  width: 220px;
+  height: 8px;
   background: var(--bg-input);
-  border-radius: 3px;
+  border-radius: 999px;
   overflow: hidden;
+  position: relative;
+  border: 1px solid var(--border);
 }
 
 .progress-fill {
   height: 100%;
   background: linear-gradient(90deg, #3b82f6, #8b5cf6);
-  transition: width 0.15s;
+  border-radius: 999px;
+  transition: width 0.18s ease-out;
+}
+
+.progress-fill.indeterminate {
+  width: 35%;
+  position: absolute;
+  animation: scan-slide 1.2s ease-in-out infinite;
 }
 
 /* スキャン全体プログレスバナー */

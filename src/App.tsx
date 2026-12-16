@@ -14,10 +14,8 @@ import {
   FolderPlus,
   Image as ImageIcon,
   Layers,
-  Monitor,
   Play,
   RefreshCw,
-  Search,
   Settings,
   SlidersHorizontal,
   Tag,
@@ -28,8 +26,6 @@ import {
   AppStats,
   CardDisplayOptions,
   FolderItem,
-  PLAYER_SIZE_PRESETS,
-  PlayerSizeConfig,
   ScanProgress,
   TagItem,
   UpdateCheckResult,
@@ -65,7 +61,10 @@ export const App: React.FC = () => {
   const [search, setSearch] = useState("");
   const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
-  const [tagMode, setTagMode] = useState<"and" | "or">("and");
+  const [tagFilterMode, setTagFilterMode] = useState<"single" | "and" | "or">(() => {
+    const saved = localStorage.getItem("mv_tag_filter_mode");
+    return saved === "single" || saved === "or" || saved === "and" ? saved : "and";
+  });
   const [tagSort, setTagSort] = useState<"name" | "count">(() => {
     return localStorage.getItem("mv_tag_sort") === "count" ? "count" : "name";
   });
@@ -116,7 +115,11 @@ export const App: React.FC = () => {
   const [inlinePlaying, setInlinePlaying] = useState<{
     video: VideoItem;
     url: string;
+    startSeconds?: number;
+    seekNonce: number;
   } | null>(null);
+  const inlinePlayingRef = useRef(inlinePlaying);
+  inlinePlayingRef.current = inlinePlaying;
 
   // モーダル・メニュー
   const [showTagModal, setShowTagModal] = useState(false);
@@ -193,15 +196,6 @@ export const App: React.FC = () => {
   // スキャン進捗
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [showScanBanner, setShowScanBanner] = useState(false);
-  const scanBannerTimerRef = useRef<number | null>(null);
-
-  // プレイヤー固定サイズ設定
-  const [playerSize, setPlayerSize] = useState<PlayerSizeConfig>({
-    width: 960,
-    height: 540,
-    alwaysOnTop: false,
-  });
 
   const sortedFolders = useMemo(() => {
     const folderLabel = (p: string) =>
@@ -271,7 +265,7 @@ export const App: React.FC = () => {
       query: {
         search: search || undefined,
         tagIds: selectedTagIds.length > 0 ? selectedTagIds : undefined,
-        tagMode,
+        tagMode: tagFilterMode === "or" ? "or" : "and",
         untaggedOnly,
         folderPaths: selectedFolders.length > 0 ? selectedFolders : undefined,
         sortBy,
@@ -279,7 +273,7 @@ export const App: React.FC = () => {
       },
     });
     setVideos(list);
-  }, [search, selectedTagIds, tagMode, untaggedOnly, selectedFolders, sortBy, sortDir]);
+  }, [search, selectedTagIds, tagFilterMode, untaggedOnly, selectedFolders, sortBy, sortDir]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([loadMetadata(), loadVideos()]);
@@ -291,7 +285,6 @@ export const App: React.FC = () => {
     Promise.all([loadMetadata(), loadVideos()]).finally(() => {
       setInitialized(true);
     });
-    invoke<PlayerSizeConfig>("get_player_size").then(setPlayerSize);
     invoke<boolean>("is_scanning").then(setScanning);
     invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
     // リポジトリ設定済みかつ自動チェックONならバックグラウンドで確認
@@ -317,33 +310,18 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [loadVideos]);
 
-  // スキャン進捗とプレイヤーサイズ変更イベントを購読
+  // スキャン進捗・タグ同期イベントを購読
   useEffect(() => {
     let lastRefreshAt = 0;
     const unlistenScan = listen<ScanProgress>("scan-progress", (event) => {
       const p = event.payload;
       setScanProgress(p);
       setScanning(!p.done);
-      setShowScanBanner(true);
-      if (scanBannerTimerRef.current !== null) {
-        window.clearTimeout(scanBannerTimerRef.current);
-        scanBannerTimerRef.current = null;
-      }
-      if (p.done) {
-        scanBannerTimerRef.current = window.setTimeout(() => {
-          setShowScanBanner(false);
-          scanBannerTimerRef.current = null;
-        }, 4500);
-      }
       const now = Date.now();
       if (p.done || now - lastRefreshAt > 1200) {
         lastRefreshAt = now;
         refreshAll();
       }
-    });
-
-    const unlistenSize = listen<PlayerSizeConfig>("player-size-changed", (event) => {
-      setPlayerSize(event.payload);
     });
 
     const unlistenThumb = listen<number>("thumbnail-updated", (event) => {
@@ -367,7 +345,6 @@ export const App: React.FC = () => {
 
     return () => {
       unlistenScan.then((f) => f());
-      unlistenSize.then((f) => f());
       unlistenThumb.then((f) => f());
       unlistenPlayCount.then((f) => f());
       unlistenTags.then((f) => f());
@@ -437,11 +414,25 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleChangeTagFilterMode = (mode: "single" | "and" | "or") => {
+    setTagFilterMode(mode);
+    localStorage.setItem("mv_tag_filter_mode", mode);
+    if (mode === "single") {
+      setSelectedTagIds((prev) => (prev.length > 1 ? [prev[prev.length - 1]] : prev));
+    }
+  };
+
   const handleToggleFilterTag = (tagId: number) => {
     setUntaggedOnly(false);
-    setSelectedTagIds((prev) =>
-      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
-    );
+    if (tagFilterMode === "single") {
+      setSelectedTagIds((prev) =>
+        prev.length === 1 && prev[0] === tagId ? [] : [tagId]
+      );
+    } else {
+      setSelectedTagIds((prev) =>
+        prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
+      );
+    }
   };
 
   const handleSelectVideo = useCallback(
@@ -471,31 +462,53 @@ export const App: React.FC = () => {
   );
 
   const handlePlayVideo = useCallback(
-    async (video: VideoItem) => {
+    async (video: VideoItem, startSeconds?: number) => {
       setInlinePlaying(null);
       const playlistIds = videos.map((v) => v.id);
       await invoke("open_player_window", {
         videoId: video.id,
         playlistIds,
+        startSeconds: startSeconds ?? null,
       });
     },
     [videos]
   );
 
-  const handleInlinePlay = useCallback(async (video: VideoItem) => {
-    // クイックタグパネルを自動で開き、動画を選択状態にして下部プレイヤーで再生
-    setShowQuickTagPanel(true);
-    localStorage.setItem("mv_show_quick_tag", "1");
-    setSelectedVideoIds(new Set([video.id]));
-    try {
-      const url = await invoke<string>("get_inline_playback_url", {
-        videoId: video.id,
-      });
-      setInlinePlaying({ video, url });
-    } catch {
-      setInlinePlaying(null);
-    }
-  }, []);
+  const handleInlinePlay = useCallback(
+    async (video: VideoItem, startSeconds?: number) => {
+      // クイックタグパネルを自動で開き、動画を選択状態にして下部プレイヤーで再生
+      setShowQuickTagPanel(true);
+      localStorage.setItem("mv_show_quick_tag", "1");
+      setSelectedVideoIds(new Set([video.id]));
+
+      // すでに同じ動画をミニプレイヤーで再生中なら、URL再取得せずシーク位置だけ更新
+      const cur = inlinePlayingRef.current;
+      if (cur && cur.video.id === video.id && cur.url) {
+        setInlinePlaying({
+          video,
+          url: cur.url,
+          startSeconds,
+          seekNonce: Date.now(),
+        });
+        return;
+      }
+
+      try {
+        const url = await invoke<string>("get_inline_playback_url", {
+          videoId: video.id,
+        });
+        setInlinePlaying({
+          video,
+          url,
+          startSeconds,
+          seekNonce: Date.now(),
+        });
+      } catch {
+        setInlinePlaying(null);
+      }
+    },
+    []
+  );
 
   const handleDeleteSelected = async () => {
     if (selectedVideoIds.size === 0) return;
@@ -512,11 +525,6 @@ export const App: React.FC = () => {
     if (videoIds.length === 0) return;
     await invoke("refresh_video_thumbnails", { videoIds });
     await refreshAll();
-  };
-
-  const handleUpdatePlayerSize = async (next: PlayerSizeConfig) => {
-    setPlayerSize(next);
-    await invoke("set_player_size", { config: next });
   };
 
   return (
@@ -625,16 +633,6 @@ export const App: React.FC = () => {
                 >
                   {tagSort === "name" ? "名前順" : "件数順"}
                 </button>
-                {selectedTagIds.length > 1 && (
-                  <button
-                    className="btn btn-sm"
-                    style={{ padding: "1px 5px", fontSize: 10 }}
-                    onClick={() => setTagMode((m) => (m === "and" ? "or" : "and"))}
-                    title="複数タグの絞り込み条件を切替"
-                  >
-                    {tagMode.toUpperCase()}
-                  </button>
-                )}
                 <button
                   className="btn-icon"
                   title="タグを管理・作成"
@@ -646,6 +644,27 @@ export const App: React.FC = () => {
                   <SlidersHorizontal size={12} />
                 </button>
               </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 3, alignItems: "center" }}>
+              {(
+                [
+                  { id: "single", label: "シングル", title: "1件のみ選択（クリックで切替）" },
+                  { id: "and", label: "AND", title: "複数選択（選んだタグをすべて含む動画）" },
+                  { id: "or", label: "OR", title: "複数選択（選んだタグのいずれかを含む動画）" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`btn btn-sm ${tagFilterMode === m.id ? "btn-primary" : ""}`}
+                  style={{ flex: 1, justifyContent: "center", padding: "2px 4px", fontSize: 10.5 }}
+                  onClick={() => handleChangeTagFilterMode(m.id)}
+                  title={m.title}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
 
             <div className="sidebar-tags-list">
@@ -701,60 +720,6 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* プレイヤー固定サイズ設定 */}
-          <div className="sidebar-section">
-            <div className="section-header">
-              <span>再生ウィンドウ固定サイズ</span>
-              <Monitor size={12} />
-            </div>
-            <select
-              className="select"
-              value={`${playerSize.width}x${playerSize.height}`}
-              onChange={(e) => {
-                const [w, h] = e.target.value.split("x").map(Number);
-                if (w && h) {
-                  handleUpdatePlayerSize({ ...playerSize, width: w, height: h });
-                }
-              }}
-            >
-              {PLAYER_SIZE_PRESETS.map((p) => (
-                <option key={p.label} value={`${p.width}x${p.height}`}>
-                  {p.label}
-                </option>
-              ))}
-              {!PLAYER_SIZE_PRESETS.some(
-                (p) => p.width === playerSize.width && p.height === playerSize.height
-              ) && (
-                <option value={`${playerSize.width}x${playerSize.height}`}>
-                  カスタム ({playerSize.width}×{playerSize.height})
-                </option>
-              )}
-            </select>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                fontSize: 11,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-                padding: "2px 4px",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={playerSize.alwaysOnTop}
-                onChange={(e) =>
-                  handleUpdatePlayerSize({
-                    ...playerSize,
-                    alwaysOnTop: e.target.checked,
-                  })
-                }
-              />
-              再生ウィンドウを常に最前面
-            </label>
-          </div>
-
           {/* オンラインアップデート・外部取込 */}
           <div className="sidebar-section" style={{ paddingTop: 8, borderTop: "1px solid var(--border)" }}>
             <button
@@ -802,18 +767,9 @@ export const App: React.FC = () => {
       {/* メインエリア */}
       <main className="main-area">
         <header className="toolbar">
-          <div className="search-box">
-            <Search size={14} />
-            <input
-              className="input search-input"
-              placeholder="ファイル名・パスで高速検索..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
           <select
             className="select"
+            style={{ padding: "4px 8px", fontSize: 11.5 }}
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortBy)}
           >
@@ -828,11 +784,11 @@ export const App: React.FC = () => {
           </select>
 
           <button
-            className="btn"
+            className="btn btn-sm"
             onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
             title="昇順 / 降順を切替"
           >
-            {sortDir === "desc" ? <ArrowDownAZ size={14} /> : <ArrowUpAZ size={14} />}
+            {sortDir === "desc" ? <ArrowDownAZ size={13} /> : <ArrowUpAZ size={13} />}
             {sortDir === "desc" ? "降順" : "昇順"}
           </button>
 
@@ -840,16 +796,14 @@ export const App: React.FC = () => {
             style={{
               display: "flex",
               alignItems: "center",
-              gap: 4,
-              marginLeft: "auto",
+              gap: 3,
               fontSize: 11,
               color: "var(--text-muted)",
             }}
           >
-            <span style={{ marginRight: 2 }}>表示</span>
             <button
               className={`btn btn-sm ${displayOptions.showFilename ? "btn-primary" : ""}`}
-              style={{ padding: "3px 7px" }}
+              style={{ padding: "3px 6px" }}
               onClick={() => toggleDisplayOption("showFilename")}
               title="サムネイル下にファイル名を表示/非表示"
             >
@@ -857,27 +811,19 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`btn btn-sm ${displayOptions.showMeta ? "btn-primary" : ""}`}
-              style={{ padding: "3px 7px" }}
+              style={{ padding: "3px 6px" }}
               onClick={() => toggleDisplayOption("showMeta")}
-              title="サムネイル下に解像度・再生回数・ファイルサイズを表示/非表示"
+              title="再生回数・時間・解像度・サイズを表示/非表示"
             >
               情報
             </button>
             <button
               className={`btn btn-sm ${displayOptions.showTags ? "btn-primary" : ""}`}
-              style={{ padding: "3px 7px" }}
+              style={{ padding: "3px 6px" }}
               onClick={() => toggleDisplayOption("showTags")}
-              title="サムネイル下にタグを表示/非表示"
+              title="サムネイルのフォルダ・タグを表示/非表示"
             >
               タグ
-            </button>
-            <button
-              className={`btn btn-sm ${displayOptions.showBadges ? "btn-primary" : ""}`}
-              style={{ padding: "3px 7px" }}
-              onClick={() => toggleDisplayOption("showBadges")}
-              title="サムネイル上の解像度・再生時間バッジを表示/非表示"
-            >
-              解像度/時間
             </button>
           </div>
 
@@ -885,14 +831,14 @@ export const App: React.FC = () => {
             style={{
               display: "flex",
               alignItems: "center",
-              gap: 4,
+              gap: 3,
               fontSize: 11,
               color: "var(--text-muted)",
             }}
           >
             <button
               className={`btn btn-sm ${thumbMode === "single" ? "btn-primary" : ""}`}
-              style={{ padding: "3px 7px" }}
+              style={{ padding: "3px 6px" }}
               onClick={() => {
                 setThumbMode("single");
                 localStorage.setItem("mv_thumb_mode", "single");
@@ -903,7 +849,7 @@ export const App: React.FC = () => {
             </button>
             <button
               className={`btn btn-sm ${thumbMode === "multi5" ? "btn-primary" : ""}`}
-              style={{ padding: "3px 7px" }}
+              style={{ padding: "3px 6px" }}
               onClick={() => {
                 setThumbMode("multi5");
                 localStorage.setItem("mv_thumb_mode", "multi5");
@@ -915,7 +861,7 @@ export const App: React.FC = () => {
             {thumbMode === "multi5" && (
               <button
                 className="btn btn-sm"
-                style={{ padding: "3px 7px" }}
+                style={{ padding: "3px 6px" }}
                 disabled={scanning || folders.length === 0}
                 onClick={handleStartMultiThumbGen}
                 title="未生成の5枚サムネイルをバックグラウンドで一括生成（表示中フォルダ優先）"
@@ -929,17 +875,16 @@ export const App: React.FC = () => {
             style={{
               display: "flex",
               alignItems: "center",
-              gap: 4,
+              gap: 3,
               fontSize: 11,
               color: "var(--text-muted)",
             }}
           >
-            <span style={{ marginRight: 2 }}>サイズ</span>
             {THUMB_SIZE_LEVELS.map((lv, idx) => (
               <button
                 key={lv.label}
                 className={`btn btn-sm ${thumbLevel === idx ? "btn-primary" : ""}`}
-                style={{ padding: "3px 7px", minWidth: 32 }}
+                style={{ padding: "3px 6px", minWidth: 28 }}
                 onClick={() => {
                   setThumbLevel(idx);
                   localStorage.setItem("mv_thumb_level_v2", String(idx));
@@ -952,83 +897,13 @@ export const App: React.FC = () => {
 
           <button
             className={`btn btn-sm ${showQuickTagPanel ? "btn-primary" : ""}`}
+            style={{ marginLeft: "auto", padding: "3px 7px" }}
             onClick={toggleQuickTagPanel}
             title="右側のクイックタグ付与パネルを表示/非表示"
           >
-            <Tag size={13} /> タグ付与パネル
+            <Tag size={12} /> タグパネル
           </button>
         </header>
-
-        {/* 全体スキャンプログレスバー */}
-        {showScanBanner && scanProgress && (
-          <div className="scan-banner">
-            <div className="scan-banner-top">
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <strong style={{ color: scanProgress.done ? "#86efac" : "#93c5fd" }}>
-                  {scanProgress.done
-                    ? "処理完了"
-                    : scanProgress.phase === "discover"
-                    ? "ファイル検索中"
-                    : scanProgress.phase === "duplicate_analyze"
-                    ? "重複チェック用データを解析中"
-                    : scanProgress.phase === "multi_thumb"
-                    ? "5枚サムネイル生成中"
-                    : "サムネイル生成中"}
-                </strong>
-                <span style={{ color: "var(--text-secondary)" }}>
-                  {scanProgress.message}
-                </span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {!scanProgress.done && scanProgress.total > 0 && (
-                  <strong style={{ fontVariantNumeric: "tabular-nums", color: "#93c5fd" }}>
-                    {Math.min(
-                      100,
-                      Math.round((scanProgress.current / scanProgress.total) * 100)
-                    )}
-                    %
-                  </strong>
-                )}
-                {!scanProgress.done ? (
-                  <button className="btn btn-sm btn-danger" onClick={handleCancelScan}>
-                    <X size={12} /> 中断
-                  </button>
-                ) : (
-                  <button
-                    className="btn-icon"
-                    onClick={() => setShowScanBanner(false)}
-                    title="閉じる"
-                  >
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="scan-banner-bar">
-              {!scanProgress.done && scanProgress.total === 0 ? (
-                <div className="scan-banner-fill indeterminate" />
-              ) : (
-                <div
-                  className="scan-banner-fill"
-                  style={{
-                    width: `${
-                      scanProgress.done
-                        ? 100
-                        : scanProgress.total > 0
-                        ? Math.min(
-                            100,
-                            Math.round(
-                              (scanProgress.current / scanProgress.total) * 100
-                            )
-                          )
-                        : 0
-                    }%`,
-                  }}
-                />
-              )}
-            </div>
-          </div>
-        )}
 
         {/* 複数選択ツールバー */}
         {selectedVideoIds.size > 0 && (
@@ -1097,7 +972,6 @@ export const App: React.FC = () => {
             thumbMode={thumbMode}
             displayOptions={displayOptions}
             selectedIds={selectedVideoIds}
-            inlinePlayingVideoId={inlinePlaying?.video.id ?? null}
             onSelect={handleSelectVideo}
             onInlinePlay={handleInlinePlay}
             onPlay={handlePlayVideo}
@@ -1130,19 +1004,45 @@ export const App: React.FC = () => {
 
           {scanProgress && (
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span>{scanProgress.message}</span>
-              {!scanProgress.done && scanProgress.total > 0 && (
-                <div className="progress-track">
-                  <div
-                    className="progress-fill"
-                    style={{
-                      width: `${Math.min(
+              <span style={{ color: scanProgress.done ? "#86efac" : "#93c5fd" }}>
+                {scanProgress.message}
+              </span>
+              {!scanProgress.done && (
+                <>
+                  {scanProgress.total > 0 && (
+                    <strong style={{ fontVariantNumeric: "tabular-nums", color: "#93c5fd" }}>
+                      {Math.min(
                         100,
                         Math.round((scanProgress.current / scanProgress.total) * 100)
-                      )}%`,
-                    }}
-                  />
-                </div>
+                      )}
+                      %
+                    </strong>
+                  )}
+                  <div className="progress-track">
+                    {scanProgress.total === 0 ? (
+                      <div className="progress-fill indeterminate" />
+                    ) : (
+                      <div
+                        className="progress-fill"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (scanProgress.current / scanProgress.total) * 100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    )}
+                  </div>
+                  <button
+                    className="btn btn-sm btn-danger"
+                    style={{ padding: "1px 6px", fontSize: 10 }}
+                    onClick={handleCancelScan}
+                  >
+                    <X size={10} /> 中断
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -1166,6 +1066,8 @@ export const App: React.FC = () => {
             selectedVideos={selectedVideos}
             thumbVersions={thumbVersions}
             width={rightWidth}
+            search={search}
+            onSearchChange={setSearch}
             inlinePlaying={inlinePlaying}
             onStopInlinePlay={() => setInlinePlaying(null)}
             onOpenWindowPlay={handlePlayVideo}

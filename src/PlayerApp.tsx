@@ -58,6 +58,8 @@ export const PlayerApp: React.FC = () => {
   const seekBarRef = useRef<HTMLDivElement | null>(null);
   const draggingSeekRef = useRef(false);
   const seekToastTimerRef = useRef<number | null>(null);
+  const pendingStartSecRef = useRef<number | null>(null);
+  const currentSrcUrlRef = useRef<string>("");
 
   const showSeekToast = useCallback((text: string) => {
     setSeekToast(text);
@@ -90,13 +92,21 @@ export const PlayerApp: React.FC = () => {
     setVideoTagIds(next.video.tags ?? []);
     setErrorMsg(null);
 
+    const startSec =
+      typeof next.startSeconds === "number" && Number.isFinite(next.startSeconds)
+        ? next.startSeconds
+        : null;
+
     if (next.needsTranscode) {
+      pendingStartSecRef.current = startSec;
+      currentSrcUrlRef.current = "";
       setSrcUrl("");
       setTranscoding(true);
       try {
         const url = await invoke<string>("transcode_video_for_playback", {
           videoId: next.video.id,
         });
+        currentSrcUrlRef.current = url;
         setSrcUrl(url);
       } catch (err) {
         setErrorMsg(String(err));
@@ -105,7 +115,27 @@ export const PlayerApp: React.FC = () => {
       }
     } else {
       setTranscoding(false);
-      setSrcUrl(next.playbackUrl);
+      if (
+        next.playbackUrl === currentSrcUrlRef.current &&
+        videoRef.current &&
+        videoRef.current.readyState >= 1
+      ) {
+        const dur = videoRef.current.duration || 0;
+        const target =
+          startSec !== null
+            ? dur > 0
+              ? Math.max(0, Math.min(dur - 0.1, startSec))
+              : Math.max(0, startSec)
+            : 0;
+        videoRef.current.currentTime = target;
+        setCurrentTime(target);
+        videoRef.current.play().catch(() => {});
+        pendingStartSecRef.current = null;
+      } else {
+        pendingStartSecRef.current = startSec;
+        currentSrcUrlRef.current = next.playbackUrl;
+        setSrcUrl(next.playbackUrl);
+      }
     }
   }, []);
 
@@ -564,8 +594,19 @@ export const PlayerApp: React.FC = () => {
                 videoRef.current.playbackRate = playbackRate;
                 videoRef.current.volume = volume;
                 videoRef.current.muted = muted;
-                setDuration(videoRef.current.duration || 0);
-                setCurrentTime(videoRef.current.currentTime || 0);
+                const dur = videoRef.current.duration || 0;
+                setDuration(dur);
+                if (pendingStartSecRef.current !== null) {
+                  const target =
+                    dur > 0
+                      ? Math.max(0, Math.min(dur - 0.1, pendingStartSecRef.current))
+                      : Math.max(0, pendingStartSecRef.current);
+                  videoRef.current.currentTime = target;
+                  pendingStartSecRef.current = null;
+                  setCurrentTime(target);
+                } else {
+                  setCurrentTime(videoRef.current.currentTime || 0);
+                }
               }
             }}
             onTimeUpdate={() => {
