@@ -47,9 +47,25 @@ jobs:
             Copy-Item src-tauri/target/release/WebView2Loader.dll portable-bundle/WebView2Loader.dll
           }
 
-          # FFmpeg 公式 Windows Essentials ビルドを取得して ffmpeg.exe / ffprobe.exe を同梱
+          # FFmpeg 公式 Windows ビルドを取得して ffmpeg.exe / ffprobe.exe を同梱（リトライ＋ミラーフォールバック）
           $ffmpegZip = "ffmpeg-tmp/ffmpeg.zip"
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffmpegZip
+          $urls = @(
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          )
+          $downloaded = $false
+          foreach ($url in $urls) {
+            Write-Host "FFmpeg をダウンロード中: $url"
+            & curl.exe -fSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o $ffmpegZip $url
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $ffmpegZip) -and (Get-Item $ffmpegZip).Length -gt 10000000) {
+              $downloaded = $true
+              break
+            }
+            Remove-Item -Force -ErrorAction SilentlyContinue $ffmpegZip
+          }
+          if (-not $downloaded) {
+            throw "すべてのミラーから FFmpeg のダウンロードに失敗しました"
+          }
           Expand-Archive -Path $ffmpegZip -DestinationPath ffmpeg-tmp -Force
 
           $ffmpegExe = Get-ChildItem -Path ffmpeg-tmp -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
