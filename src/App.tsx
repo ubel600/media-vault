@@ -40,8 +40,9 @@ import { QuickTagPanel } from "./components/QuickTagPanel";
 import { UpdateModal } from "./components/UpdateModal";
 import { SceneExplorerImportModal } from "./components/SceneExplorerImportModal";
 import { MaintenanceModal } from "./components/MaintenanceModal";
+import { computeThumbColorKey } from "./utils/thumbColor";
 
-type SortBy = "mtime" | "name" | "size" | "duration" | "resolution" | "play_count" | "last_played" | "created";
+type SortBy = "mtime" | "name" | "size" | "duration" | "resolution" | "play_count" | "last_played" | "created" | "color";
 
 const THUMB_SIZE_LEVELS = [
   { label: "小", width: 110 },
@@ -254,6 +255,8 @@ export const App: React.FC = () => {
   // スキャン進捗
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [colorProgress, setColorProgress] = useState<{ current: number; total: number } | null>(null);
+  const colorComputingRef = useRef(false);
 
   const sortedFolders = useMemo(() => {
     const folderLabel = (p: string) =>
@@ -404,6 +407,68 @@ export const App: React.FC = () => {
     }, 60);
     return () => clearTimeout(timer);
   }, [loadVideos]);
+
+  // 「色彩順」選択時に未計算のサムネイル色彩キーを一括計算して DB へ保存
+  useEffect(() => {
+    if (sortBy !== "color" || colorComputingRef.current) return;
+    let cancelled = false;
+
+    (async () => {
+      colorComputingRef.current = true;
+      try {
+        const missingIds = await invoke<number[]>("list_videos_missing_thumb_color");
+        if (cancelled || missingIds.length === 0) return;
+
+        const total = missingIds.length;
+        setColorProgress({ current: 0, total });
+
+        let cursor = 0;
+        let doneCount = 0;
+        const batch: Array<[number, number]> = [];
+        const CONCURRENCY = 12;
+
+        const flushBatch = async () => {
+          if (batch.length === 0) return;
+          const toSave = batch.splice(0, batch.length);
+          await invoke("save_thumb_colors", { items: toSave });
+        };
+
+        const worker = async () => {
+          while (!cancelled) {
+            const idx = cursor++;
+            if (idx >= missingIds.length) break;
+            const id = missingIds[idx];
+            const key = await computeThumbColorKey(id);
+            if (key !== null) {
+              batch.push([id, key]);
+            }
+            doneCount += 1;
+            if (batch.length >= 60) {
+              await flushBatch();
+            }
+            if (doneCount % 12 === 0 || doneCount === total) {
+              setColorProgress({ current: doneCount, total });
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+        if (!cancelled) {
+          await flushBatch();
+          await loadVideos();
+        }
+      } catch {
+        // ignore
+      } finally {
+        colorComputingRef.current = false;
+        setColorProgress(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sortBy, loadVideos]);
 
   // スキャン進捗・タグ同期イベントを購読
   useEffect(() => {
@@ -880,9 +945,10 @@ export const App: React.FC = () => {
             <option value="play_count">再生回数順</option>
             <option value="last_played">最終再生日時順</option>
             <option value="name">ファイル名順</option>
-            <option value="size">ファイル容量順</option>
+            <option value="size">サイズ順</option>
             <option value="duration">再生時間順</option>
             <option value="resolution">解像度順</option>
+            <option value="color">色彩順</option>
             <option value="created">登録日時順</option>
           </select>
 
@@ -1091,7 +1157,23 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {scanProgress && (
+          {colorProgress && !scanning ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ color: "#93c5fd" }}>
+                色彩解析中 ({colorProgress.current} / {colorProgress.total})
+              </span>
+              <div className="progress-track" style={{ width: 160 }}>
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.round(
+                      (colorProgress.current / Math.max(1, colorProgress.total)) * 100
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : scanProgress && (
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={{ color: scanProgress.done ? "#86efac" : "#93c5fd" }}>
                 {scanProgress.message}

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, Pause, Play, Plus, Search, Sparkles, Tag, Volume2, VolumeX, X } from "lucide-react";
 import { TAG_COLORS, TagItem, TagSuggestion, VideoItem, formatDuration, thumbUrl } from "../types";
 import { buildRealtimeStreamUrl, isRealtimeStreamUrl } from "../utils/realtimeStream";
+import { calcWheelSeekStep } from "../utils/wheelSeek";
 
 interface Props {
   tags: TagItem[];
@@ -41,6 +42,7 @@ export const QuickTagPanel: React.FC<Props> = ({
   const [creating, setCreating] = useState(false);
   const [suggestions, setSuggestions] = useState<TagSuggestion[]>([]);
   const [seekToast, setSeekToast] = useState<string | null>(null);
+  const [hoverSeekHint, setHoverSeekHint] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -218,6 +220,34 @@ export const QuickTagPanel: React.FC<Props> = ({
   const miniProgressPercent =
     duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
 
+  const handleMiniStageMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!inlinePlaying) return;
+      const isStream = isRealtimeStreamUrl(effectiveBaseUrlRef.current);
+      const video = videoRef.current;
+      const totalDur = isStream
+        ? duration > 0
+          ? duration
+          : inlinePlaying.video.durationMs / 1000
+        : video && Number.isFinite(video.duration)
+        ? video.duration
+        : duration;
+      if (totalDur <= 0) {
+        setHoverSeekHint(null);
+        return;
+      }
+      const step = calcWheelSeekStep(
+        e.clientX,
+        e.clientY,
+        e.currentTarget.getBoundingClientRect(),
+        totalDur,
+        e.shiftKey
+      );
+      setHoverSeekHint((prev) => (prev === step.hoverLabel ? prev : step.hoverLabel));
+    },
+    [duration, inlinePlaying]
+  );
+
   const handleMiniWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
       if (e.deltaY === 0 || !inlinePlaying) return;
@@ -233,24 +263,19 @@ export const QuickTagPanel: React.FC<Props> = ({
       if (totalDur <= 0) return;
       e.preventDefault();
 
-      const rect = e.currentTarget.getBoundingClientRect();
-      const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
       const dir = e.deltaY > 0 ? 1 : -1;
+      const step = calcWheelSeekStep(
+        e.clientX,
+        e.clientY,
+        e.currentTarget.getBoundingClientRect(),
+        totalDur,
+        e.shiftKey
+      );
+      setHoverSeekHint(step.hoverLabel);
+      const prefix =
+        step.percent !== null ? (dir > 0 ? `+${step.percent}%` : `-${step.percent}%`) : "";
 
-      let step: number;
-      let prefix = "";
-      if (e.shiftKey) {
-        step = 1;
-      } else if (relRatio < 1 / 3) {
-        step = Math.max(1, Math.round(totalDur * 0.05));
-        prefix = dir > 0 ? "+5%" : "-5%";
-      } else if (relRatio < 2 / 3) {
-        step = 30;
-      } else {
-        step = 10;
-      }
-
-      const delta = dir * step;
+      const delta = dir * step.seconds;
       const basePos = isStream
         ? wheelTargetSecRef.current ??
           streamOffsetRef.current + (video ? video.currentTime || 0 : 0)
@@ -659,6 +684,8 @@ export const QuickTagPanel: React.FC<Props> = ({
               className="quick-player-stage"
               style={{ height: `${playerHeight}px` }}
               onWheel={handleMiniWheel}
+              onMouseMove={handleMiniStageMouseMove}
+              onMouseLeave={() => setHoverSeekHint(null)}
             >
             <video
               key={effectiveSrc}
@@ -728,14 +755,21 @@ export const QuickTagPanel: React.FC<Props> = ({
                 }
               }}
             />
-            {seekToast && (
+            {seekToast ? (
               <div
                 className="player-seek-toast"
                 style={{ top: 8, padding: "3px 10px", fontSize: 11 }}
               >
                 {seekToast}
               </div>
-            )}
+            ) : hoverSeekHint ? (
+              <div
+                className="player-seek-toast"
+                style={{ top: 8, padding: "2px 9px", fontSize: 10.5, opacity: 0.82 }}
+              >
+                ホイール: {hoverSeekHint}
+              </div>
+            ) : null}
           </div>
           <div className="player-controls" style={{ padding: "4px 10px 8px", gap: 4 }}>
             <div

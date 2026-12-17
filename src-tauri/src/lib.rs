@@ -217,6 +217,19 @@ fn get_videos_by_ids(
 }
 
 #[tauri::command]
+fn list_videos_missing_thumb_color(state: State<'_, AppState>) -> Result<Vec<i64>, String> {
+    state.db.list_videos_missing_thumb_color()
+}
+
+#[tauri::command]
+fn save_thumb_colors(
+    state: State<'_, AppState>,
+    items: Vec<(i64, f64)>,
+) -> Result<(), String> {
+    state.db.update_thumb_colors(&items)
+}
+
+#[tauri::command]
 fn list_tags(state: State<'_, AppState>) -> Result<Vec<TagItem>, String> {
     state.db.list_tags()
 }
@@ -975,6 +988,8 @@ pub fn run() {
             is_scanning,
             query_videos,
             get_videos_by_ids,
+            list_videos_missing_thumb_color,
+            save_thumb_colors,
             list_tags,
             create_tag,
             update_tag,

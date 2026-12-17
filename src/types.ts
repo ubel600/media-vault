@@ -69,7 +69,7 @@ export interface VideoQuery {
   untaggedOnly?: boolean;
   folderPath?: string;
   folderPaths?: string[];
-  sortBy?: "mtime" | "name" | "size" | "duration" | "resolution" | "play_count" | "last_played" | "created";
+  sortBy?: "mtime" | "name" | "size" | "duration" | "resolution" | "play_count" | "last_played" | "created" | "color";
   sortDir?: "asc" | "desc";
 }
 

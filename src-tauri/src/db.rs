@@ -105,11 +105,19 @@ impl Database {
             [],
         );
         let _ = conn.execute(
+            "ALTER TABLE videos ADD COLUMN thumb_color REAL",
+            [],
+        );
+        let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_videos_play_count ON videos(play_count DESC)",
             [],
         );
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_videos_content_hash ON videos(content_hash)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_videos_thumb_color ON videos(thumb_color)",
             [],
         );
 
@@ -748,6 +756,7 @@ impl Database {
             Some("play_count") => "play_count",
             Some("last_played") => "last_played_at",
             Some("created") => "created_at",
+            Some("color") => "COALESCE(thumb_color, 999999.0)",
             _ => "mtime",
         };
         let order_dir = match query.sort_dir.as_deref() {
@@ -1133,6 +1142,52 @@ impl Database {
             "INSERT INTO settings (key, value) VALUES ('update_config', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// サムネイル色彩ソートキーが未計算の動画 ID 一覧を取得
+    pub fn list_videos_missing_thumb_color(&self) -> Result<Vec<i64>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM videos WHERE thumb_ready = 1 AND thumb_color IS NULL ORDER BY id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows.flatten() {
+            out.push(r);
+        }
+        Ok(out)
+    }
+
+    /// サムネイル色彩ソートキーを一括保存
+    pub fn update_thumb_colors(&self, items: &[(i64, f64)]) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE videos SET thumb_color = ?2 WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            for &(id, color_key) in items {
+                let _ = stmt.execute(params![id, color_key]);
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// 指定動画の色彩キャッシュをリセット（サムネ差し替え・再生成時用）
+    pub fn clear_thumb_color(&self, video_id: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE videos SET thumb_color = NULL WHERE id = ?1",
+            params![video_id],
         )
         .map_err(|e| e.to_string())?;
         Ok(())

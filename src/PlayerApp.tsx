@@ -26,6 +26,7 @@ import {
   formatDuration,
 } from "./types";
 import { buildRealtimeStreamUrl, isRealtimeStreamUrl } from "./utils/realtimeStream";
+import { calcWheelSeekStep } from "./utils/wheelSeek";
 
 export const PlayerApp: React.FC = () => {
   const [payload, setPayload] = useState<PlayVideoPayload | null>(null);
@@ -36,6 +37,7 @@ export const PlayerApp: React.FC = () => {
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [thumbSaved, setThumbSaved] = useState(false);
   const [seekToast, setSeekToast] = useState<string | null>(null);
+  const [hoverSeekHint, setHoverSeekHint] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -391,25 +393,43 @@ export const PlayerApp: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigatePlaylist, seekBy]);
 
+  const handleStageMouseMove = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const totalDur = getEffectiveDuration();
+      if (totalDur <= 0) {
+        setHoverSeekHint(null);
+        return;
+      }
+      const step = calcWheelSeekStep(
+        e.clientX,
+        e.clientY,
+        e.currentTarget.getBoundingClientRect(),
+        totalDur,
+        e.shiftKey
+      );
+      setHoverSeekHint((prev) => (prev === step.hoverLabel ? prev : step.hoverLabel));
+    },
+    [getEffectiveDuration]
+  );
+
   const handleWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
       if (e.deltaY === 0) return;
       e.preventDefault();
       const totalDur = getEffectiveDuration();
-      const rect = e.currentTarget.getBoundingClientRect();
-      const relRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 1;
+      if (totalDur <= 0) return;
       const dir = e.deltaY > 0 ? 1 : -1;
-
-      if (e.shiftKey) {
-        seekBy(dir * 1);
-      } else if (relRatio < 1 / 3 && totalDur > 0) {
-        const step = Math.max(1, Math.round(totalDur * 0.05));
-        seekBy(dir * step, dir > 0 ? "+5%" : "-5%");
-      } else if (relRatio < 2 / 3) {
-        seekBy(dir * 30);
-      } else {
-        seekBy(dir * 10);
-      }
+      const step = calcWheelSeekStep(
+        e.clientX,
+        e.clientY,
+        e.currentTarget.getBoundingClientRect(),
+        totalDur,
+        e.shiftKey
+      );
+      setHoverSeekHint(step.hoverLabel);
+      const prefix =
+        step.percent !== null ? (dir > 0 ? `+${step.percent}%` : `-${step.percent}%`) : undefined;
+      seekBy(dir * step.seconds, prefix);
     },
     [getEffectiveDuration, seekBy]
   );
@@ -684,7 +704,12 @@ export const PlayerApp: React.FC = () => {
       </div>
 
       {/* 固定サイズ領域（元の縦横比率を維持して再生） */}
-      <div className="player-stage" onWheel={handleWheel}>
+      <div
+        className="player-stage"
+        onWheel={handleWheel}
+        onMouseMove={handleStageMouseMove}
+        onMouseLeave={() => setHoverSeekHint(null)}
+      >
         {srcUrl && !transcoding && !errorMsg && (
           <video
             key={srcUrl}
@@ -766,7 +791,13 @@ export const PlayerApp: React.FC = () => {
           />
         )}
 
-        {seekToast && <div className="player-seek-toast">{seekToast}</div>}
+        {seekToast ? (
+          <div className="player-seek-toast">{seekToast}</div>
+        ) : hoverSeekHint && !transcoding && !errorMsg ? (
+          <div className="player-seek-toast" style={{ opacity: 0.82 }}>
+            ホイール: {hoverSeekHint}
+          </div>
+        ) : null}
 
         {transcoding && (
           <div className="player-status-overlay">
