@@ -24,6 +24,7 @@ export const TagManagerModal: React.FC<Props> = ({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState("");
   const [editColor, setEditColor] = useState(TAG_COLORS[0]);
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState<TagItem | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -142,7 +143,7 @@ export const TagManagerModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop">
       <div
         className="modal-panel modal-panel-sm"
         onClick={(e) => e.stopPropagation()}
@@ -329,7 +330,7 @@ export const TagManagerModal: React.FC<Props> = ({
                       title="タグ自体を削除"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleDeleteTag(tag.id);
+                        setConfirmDeleteTag(tag);
                       }}
                     >
                       <Trash2 size={13} />
@@ -365,6 +366,79 @@ export const TagManagerModal: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* タグ削除の確認ダイアログ */}
+      {confirmDeleteTag && (
+        <div className="modal-backdrop" style={{ zIndex: 1100 }}>
+          <div
+            className="modal-panel modal-panel-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="modal-title">
+                <Trash2 size={16} />
+                タグの削除確認
+              </div>
+              <button
+                className="btn-icon"
+                disabled={busy}
+                onClick={() => setConfirmDeleteTag(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div style={{ lineHeight: 1.6 }}>
+                以下のタグを削除してもよろしいですか？
+              </div>
+              <div
+                style={{
+                  padding: "8px 10px",
+                  background: "var(--bg-panel)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 6,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  fontSize: 13,
+                }}
+              >
+                <span
+                  className="tag-dot"
+                  style={{ background: confirmDeleteTag.color }}
+                />
+                <strong>{confirmDeleteTag.name}</strong>
+                <span style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: "auto" }}>
+                  付与中の動画: {confirmDeleteTag.count}件
+                </span>
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                ※このタグと動画の紐付けはすべて解除されます（動画ファイル本体は削除されません）。
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => setConfirmDeleteTag(null)}
+              >
+                キャンセル
+              </button>
+              <button
+                className="btn btn-danger"
+                disabled={busy}
+                onClick={async () => {
+                  const target = confirmDeleteTag;
+                  setConfirmDeleteTag(null);
+                  await handleDeleteTag(target.id);
+                }}
+              >
+                <Trash2 size={14} /> タグを削除する
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -196,13 +196,10 @@ export const PlayerApp: React.FC = () => {
       setSrcUrl(url);
     } else {
       setTranscoding(false);
+      const isSameVideo = next.playbackUrl === baseUrlRef.current;
       baseUrlRef.current = next.playbackUrl;
       streamOffsetRef.current = 0;
-      if (
-        next.playbackUrl === currentSrcUrlRef.current &&
-        videoRef.current &&
-        videoRef.current.readyState >= 1
-      ) {
+      if (isSameVideo && videoRef.current && videoRef.current.readyState >= 1) {
         const dur = videoRef.current.duration || 0;
         const target =
           startSec !== null
@@ -215,9 +212,14 @@ export const PlayerApp: React.FC = () => {
         videoRef.current.play().catch(() => {});
         pendingStartSecRef.current = null;
       } else {
-        pendingStartSecRef.current = startSec;
-        currentSrcUrlRef.current = next.playbackUrl;
-        setSrcUrl(next.playbackUrl);
+        const validStart = startSec !== null && startSec > 0 ? startSec : null;
+        pendingStartSecRef.current = validStart;
+        const nextSrc =
+          validStart !== null
+            ? `${next.playbackUrl}#t=${validStart.toFixed(2)}`
+            : next.playbackUrl;
+        currentSrcUrlRef.current = nextSrc;
+        setSrcUrl(nextSrc);
       }
     }
   }, []);
@@ -739,11 +741,31 @@ export const PlayerApp: React.FC = () => {
                       ? Math.max(0, Math.min(dur - 0.1, pendingStartSecRef.current))
                       : Math.max(0, pendingStartSecRef.current);
                   videoRef.current.currentTime = target;
-                  pendingStartSecRef.current = null;
                   setCurrentTime(target);
+                  if (Math.abs(videoRef.current.currentTime - target) < 1.5) {
+                    pendingStartSecRef.current = null;
+                  }
                 } else {
                   setCurrentTime(videoRef.current.currentTime || 0);
                 }
+              }
+            }}
+            onCanPlay={() => {
+              if (
+                videoRef.current &&
+                !isRealtimeStreamUrl(baseUrlRef.current) &&
+                pendingStartSecRef.current !== null
+              ) {
+                const dur = videoRef.current.duration || 0;
+                const target =
+                  dur > 0
+                    ? Math.max(0, Math.min(dur - 0.1, pendingStartSecRef.current))
+                    : Math.max(0, pendingStartSecRef.current);
+                if (Math.abs(videoRef.current.currentTime - target) >= 1.0) {
+                  videoRef.current.currentTime = target;
+                  setCurrentTime(target);
+                }
+                pendingStartSecRef.current = null;
               }
             }}
             onTimeUpdate={() => {

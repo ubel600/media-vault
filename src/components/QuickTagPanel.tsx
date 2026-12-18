@@ -140,7 +140,6 @@ export const QuickTagPanel: React.FC<Props> = ({
     }
 
     streamOffsetRef.current = 0;
-    setEffectiveSrc(url);
 
     if (isSameUrl && videoRef.current && videoRef.current.readyState >= 1) {
       if (typeof startSec === "number" && Number.isFinite(startSec)) {
@@ -154,9 +153,13 @@ export const QuickTagPanel: React.FC<Props> = ({
       return;
     }
 
-    pendingStartSecRef.current =
-      typeof startSec === "number" && Number.isFinite(startSec) ? startSec : null;
-    setCurrentTime(0);
+    const validStart =
+      typeof startSec === "number" && Number.isFinite(startSec) && startSec > 0 ? startSec : null;
+    pendingStartSecRef.current = validStart;
+    // HTML5 Media Fragment (#t=秒数) も併用して確実に途中位置から再生開始する
+    const nextSrc = validStart !== null ? `${url}#t=${validStart.toFixed(2)}` : url;
+    setEffectiveSrc(nextSrc);
+    setCurrentTime(validStart ?? 0);
     setDuration(0);
     setIsPlaying(false);
   }, [inlinePlaying?.url, inlinePlaying?.seekNonce, inlinePlaying?.startSeconds, inlinePlaying?.video.durationMs]);
@@ -729,11 +732,31 @@ export const QuickTagPanel: React.FC<Props> = ({
                         ? Math.max(0, Math.min(dur - 0.1, pendingStartSecRef.current))
                         : Math.max(0, pendingStartSecRef.current);
                     videoRef.current.currentTime = target;
-                    pendingStartSecRef.current = null;
                     setCurrentTime(target);
+                    if (Math.abs(videoRef.current.currentTime - target) < 1.5) {
+                      pendingStartSecRef.current = null;
+                    }
                   } else {
                     setCurrentTime(videoRef.current.currentTime || 0);
                   }
+                }
+              }}
+              onCanPlay={() => {
+                if (
+                  videoRef.current &&
+                  !isRealtimeStreamUrl(effectiveBaseUrlRef.current) &&
+                  pendingStartSecRef.current !== null
+                ) {
+                  const dur = videoRef.current.duration || 0;
+                  const target =
+                    dur > 0
+                      ? Math.max(0, Math.min(dur - 0.1, pendingStartSecRef.current))
+                      : Math.max(0, pendingStartSecRef.current);
+                  if (Math.abs(videoRef.current.currentTime - target) >= 1.0) {
+                    videoRef.current.currentTime = target;
+                    setCurrentTime(target);
+                  }
+                  pendingStartSecRef.current = null;
                 }
               }}
               onTimeUpdate={() => {

@@ -42,6 +42,7 @@ export const DuplicateModal: React.FC<Props> = ({
   const [useSequenceMatch, setUseSequenceMatch] = useState(true);
 
   const [groups, setGroups] = useState<DuplicateGroup[]>([]);
+  const [visibleGroupCount, setVisibleGroupCount] = useState(40);
   const [loading, setLoading] = useState(true);
   const [selectedForDelete, setSelectedForDelete] = useState<Set<number>>(
     new Set()
@@ -69,6 +70,7 @@ export const DuplicateModal: React.FC<Props> = ({
         },
       });
       setGroups(res);
+      setVisibleGroupCount(40);
       // 初期状態では「最高解像度（先頭）を残して、解像度が小さい方をすべて自動選択」
       const autoSelected = new Set<number>();
       for (const g of res) {
@@ -123,6 +125,30 @@ export const DuplicateModal: React.FC<Props> = ({
     setSelectedForDelete(next);
   };
 
+  const selectKeepBestResAndLongest = () => {
+    const next = new Set<number>();
+    for (const g of groups) {
+      let bestIdx = 0;
+      for (let i = 1; i < g.items.length; i++) {
+        const cur = g.items[i].video;
+        const best = g.items[bestIdx].video;
+        const curPixels = cur.width * cur.height;
+        const bestPixels = best.width * best.height;
+        if (
+          curPixels > bestPixels ||
+          (curPixels === bestPixels && cur.durationMs > best.durationMs) ||
+          (curPixels === bestPixels && cur.durationMs === best.durationMs && cur.size > best.size)
+        ) {
+          bestIdx = i;
+        }
+      }
+      g.items.forEach((item, idx) => {
+        if (idx !== bestIdx) next.add(item.video.id);
+      });
+    }
+    setSelectedForDelete(next);
+  };
+
   const totalSelectedBytes = useMemo(() => {
     let sum = 0;
     for (const g of groups) {
@@ -140,6 +166,7 @@ export const DuplicateModal: React.FC<Props> = ({
     setDeleting(true);
     setMessage(null);
     let totalDeleted = 0;
+    const deletedIds = new Set<number>();
 
     try {
       for (const g of groups) {
@@ -154,16 +181,34 @@ export const DuplicateModal: React.FC<Props> = ({
           useTrash,
           transferTagsTo: transferTags && keeper ? keeper.video.id : null,
         });
-        totalDeleted += count;
+        if (count > 0) {
+          totalDeleted += count;
+          for (const id of toDelete) deletedIds.add(id);
+        }
       }
 
-      await onDeleted();
-      await runDetection(
-        minSimilarity,
-        useFrameMatch,
-        useColorHist,
-        useSequenceMatch
-      );
+      // 全動画の重複検出をやり直さず、現在の表示リストから削除済みだけ即座に取り除く
+      if (deletedIds.size > 0) {
+        setGroups((prev) =>
+          prev
+            .map((g) => {
+              const remaining = g.items.filter((it) => !deletedIds.has(it.video.id));
+              if (remaining.length < 2) return null;
+              const reclaimable = remaining
+                .slice(1)
+                .reduce((sum, it) => sum + it.video.size, 0);
+              return { ...g, items: remaining, totalReclaimableBytes: reclaimable };
+            })
+            .filter((g): g is DuplicateGroup => g !== null)
+        );
+        setSelectedForDelete((prev) => {
+          const next = new Set(prev);
+          for (const id of deletedIds) next.delete(id);
+          return next;
+        });
+        // メイン画面の一覧・統計はバックグラウンドで更新（モーダル操作を待たせない）
+        void onDeleted();
+      }
       setMessage(
         `${totalDeleted}件の類似動画を${useTrash ? "ゴミ箱へ移動" : "完全に削除"}しました`
       );
@@ -175,7 +220,7 @@ export const DuplicateModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop">
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">
@@ -236,7 +281,15 @@ export const DuplicateModal: React.FC<Props> = ({
               </button>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+              <button
+                className="btn btn-sm"
+                onClick={selectKeepBestResAndLongest}
+                disabled={groups.length === 0}
+                title="各グループで最高解像度・最長時間の1本を残し、それ以外をすべて削除対象に選択"
+              >
+                高解像度+最長時間を残す
+              </button>
               <button
                 className="btn btn-sm"
                 onClick={selectKeepBestResolution}
@@ -316,7 +369,18 @@ export const DuplicateModal: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="modal-body">
+        <div
+          className="modal-body"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (
+              visibleGroupCount < groups.length &&
+              el.scrollTop + el.clientHeight >= el.scrollHeight - 300
+            ) {
+              setVisibleGroupCount((c) => Math.min(groups.length, c + 40));
+            }
+          }}
+        >
           {message && (
             <div
               style={{
@@ -360,7 +424,8 @@ export const DuplicateModal: React.FC<Props> = ({
               </span>
             </div>
           ) : (
-            groups.map((group) => (
+            <>
+              {groups.slice(0, visibleGroupCount).map((group) => (
               <div key={group.groupId} className="dup-group">
                 <div className="dup-group-header">
                   <strong>
@@ -394,6 +459,8 @@ export const DuplicateModal: React.FC<Props> = ({
                         src={thumbUrl(item.video.id)}
                         alt={item.video.filename}
                         className="dup-thumb"
+                        loading="lazy"
+                        decoding="async"
                         onClick={() => onPlay(item.video)}
                         title="クリックして別ウィンドウで確認再生"
                       />
@@ -505,7 +572,20 @@ export const DuplicateModal: React.FC<Props> = ({
                   );
                 })}
               </div>
-            ))
+            ))}
+              {visibleGroupCount < groups.length && (
+                <div style={{ textAlign: "center", padding: "8px 0 4px", flexShrink: 0 }}>
+                  <button
+                    className="btn"
+                    onClick={() =>
+                      setVisibleGroupCount((c) => Math.min(groups.length, c + 40))
+                    }
+                  >
+                    さらに 40 グループを表示（表示中: {visibleGroupCount} / {groups.length} グループ）
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 

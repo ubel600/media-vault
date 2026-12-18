@@ -60,7 +60,7 @@ export const MaintenanceModal: React.FC<Props> = ({
     (includeTranscoded ? stats?.transcodedFiles ?? 0 : 0);
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop">
       <div
         className="modal-panel modal-panel-sm"
         onClick={(e) => e.stopPropagation()}

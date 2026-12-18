@@ -672,13 +672,16 @@ export const App: React.FC = () => {
 
   const handleDeleteSelected = async () => {
     if (selectedVideoIds.size === 0) return;
+    const ids = Array.from(selectedVideoIds);
+    const idSet = new Set(ids);
     await invoke("delete_videos", {
-      videoIds: Array.from(selectedVideoIds),
+      videoIds: ids,
       useTrash: true,
       transferTagsTo: null,
     });
+    setVideos((prev) => prev.filter((v) => !idSet.has(v.id)));
     setSelectedVideoIds(new Set());
-    await refreshAll();
+    void loadMetadata();
   };
 
   const handleRefreshThumbnails = async (videoIds: number[]) => {
@@ -1345,14 +1348,16 @@ export const App: React.FC = () => {
                 selectedVideoIds.size > 0
                   ? Array.from(selectedVideoIds)
                   : [contextMenu.video.id];
+              const idSet = new Set(ids);
               setContextMenu(null);
               await invoke("delete_videos", {
                 videoIds: ids,
                 useTrash: true,
                 transferTagsTo: null,
               });
+              setVideos((prev) => prev.filter((v) => !idSet.has(v.id)));
               setSelectedVideoIds(new Set());
-              await refreshAll();
+              void loadMetadata();
             }}
           >
             <Trash2 size={14} /> ゴミ箱へ移動 ({selectedVideoIds.size || 1}件)
@@ -1384,10 +1389,7 @@ export const App: React.FC = () => {
 
       {/* フォルダ削除の確認ダイアログ */}
       {confirmRemoveFolder && (
-        <div
-          className="modal-backdrop"
-          onClick={() => setConfirmRemoveFolder(null)}
-        >
+        <div className="modal-backdrop">
           <div
             className="modal-panel modal-panel-sm"
             onClick={(e) => e.stopPropagation()}

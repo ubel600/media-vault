@@ -92,7 +92,7 @@ export const SceneExplorerImportModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop">
       <div
         className="modal-panel modal-panel-sm"
         onClick={(e) => e.stopPropagation()}

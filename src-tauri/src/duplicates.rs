@@ -1,8 +1,17 @@
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use crate::models::{DuplicateGroup, DuplicateItem, DuplicateSearchOptions, VideoItem};
 
-/// 16進文字列から 64bit dHash の配列（4点〜16点）をパース
+/// 単色・真っ黒な暗転・白飛びなど情報量が極端に少ない dHash かどうか判定
+#[inline]
+fn is_informative_hash(h: u64) -> bool {
+    let ones = h.count_ones();
+    ones > 4 && ones < 60
+}
+
+/// 16進文字列から 64bit dHash の配列（情報量のある有効フレームのみ）をパース
 fn parse_phash_list(hex: &str) -> Vec<u64> {
     if hex.len() < 16 || hex.len() % 16 != 0 {
         return Vec::new();
@@ -11,8 +20,14 @@ fn parse_phash_list(hex: &str) -> Vec<u64> {
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         if let Ok(v) = u64::from_str_radix(&hex[i * 16..(i + 1) * 16], 16) {
-            out.push(v);
+            if is_informative_hash(v) {
+                out.push(v);
+            }
         }
+    }
+    // 有効フレームが少なすぎる動画（ほぼ全編暗転や静止単色など）は誤検知防止のため対象外
+    if out.len() < 4 {
+        return Vec::new();
     }
     out
 }
@@ -45,37 +60,62 @@ fn frame_similarity(dist: u32) -> f32 {
     }
 }
 
-/// 方式1: 多点フレーム・ベストマッチ照合 (0.0〜100.0%)
-/// タイムライン位置を固定せず、短い動画の各シーンが長い動画のどこかに含まれるかを評価。
-/// 解像度違い・前後の広告追加・途中CM挿入に非常に強い。
+/// 方式1: 多点フレーム・1対1ベストマッチ照合 (0.0〜100.0%)
+/// 同じ相手フレームを何度でも使い回す誤検知を防ぐため、1対1マッチングで評価する。
+/// 解像度違い・前後の広告追加・途中CM挿入に非常に強い（スタック配列でゼロアロケーション）。
 fn compute_frame_best_match(a: &[u64], b: &[u64]) -> (f32, u32) {
-    if a.is_empty() || b.is_empty() {
+    if a.len() < 4 || b.len() < 4 {
         return (0.0, 64);
     }
 
     let dir_score = |src: &[u64], dst: &[u64]| -> (f32, u32) {
-        let mut best_dists: Vec<u32> = src
-            .iter()
-            .map(|&ha| dst.iter().map(|&hb| hamming64(ha, hb)).min().unwrap_or(64))
-            .collect();
-        best_dists.sort_unstable();
+        let len_s = src.len().min(32);
+        let len_d = dst.len().min(32);
+        let mut best_dists = [64u32; 32];
+        let mut used_dst: u32 = 0;
+
+        for (i, &ha) in src.iter().take(len_s).enumerate() {
+            let mut min_d = 64u32;
+            let mut best_j = usize::MAX;
+            for (j, &hb) in dst.iter().take(len_d).enumerate() {
+                if (used_dst & (1u32 << j)) != 0 {
+                    continue;
+                }
+                let d = hamming64(ha, hb);
+                if d < min_d {
+                    min_d = d;
+                    best_j = j;
+                    if min_d == 0 {
+                        break;
+                    }
+                }
+            }
+            if best_j != usize::MAX {
+                used_dst |= 1u32 << best_j;
+                best_dists[i] = min_d;
+            }
+        }
+        best_dists[..len_s].sort_unstable();
 
         // 広告・イントロ/アウトロ分の外れ値 (最大25%) を除外して上位75%で評価
-        let keep = ((best_dists.len() as f32 * 0.75).ceil() as usize).max(1);
+        let keep = ((len_s as f32 * 0.75).ceil() as usize).max(1).min(len_s);
         let slice = &best_dists[..keep];
-        let avg_sim: f32 =
-            slice.iter().map(|&d| frame_similarity(d)).sum::<f32>() / slice.len() as f32;
-        let avg_dist = (slice.iter().sum::<u32>() as f32 / slice.len() as f32).round() as u32;
+        let mut sum_sim = 0.0_f32;
+        let mut sum_dist = 0u32;
+        for &d in slice {
+            sum_sim += frame_similarity(d);
+            sum_dist += d;
+        }
+        let avg_sim = sum_sim / keep as f32;
+        let avg_dist = (sum_dist as f32 / keep as f32).round() as u32;
         (avg_sim * 100.0, avg_dist)
     };
 
-    let (s_ab, d_ab) = dir_score(a, b);
-    let (s_ba, d_ba) = dir_score(b, a);
-    // 短い側が長い側に包含される（片方に広告がある）ケースを拾うため高い方を採用
-    if s_ab >= s_ba {
-        (s_ab, d_ab)
+    // 短い側を基準に照合（片方に広告が追加されている場合に対応しつつ誤検知を抑制）
+    if a.len() <= b.len() {
+        dir_score(a, b)
     } else {
-        (s_ba, d_ba)
+        dir_score(b, a)
     }
 }
 
@@ -100,29 +140,33 @@ fn compute_color_hist_score(a: Option<&[u8; 32]>, b: Option<&[u8; 32]>) -> Optio
 
 /// 方式3: 時間順シーケンス（重み付き LCS）照合 (0.0〜100.0%)
 /// 途中に CM が挟まっても本編シーンの再生順序は保たれる特性を利用し、
-/// 誤検知を抑えながら広告挿入動画を正確に貫通検知する。
+/// 誤検知を抑えながら広告挿入動画を正確に貫通検知する（スタック配列2行でゼロアロケーション）。
 fn compute_sequence_lcs_score(a: &[u64], b: &[u64]) -> f32 {
-    let n = a.len();
-    let m = b.len();
+    let n = a.len().min(32);
+    let m = b.len().min(32);
     if n == 0 || m == 0 {
         return 0.0;
     }
 
-    let mut dp = vec![vec![0.0_f32; m + 1]; n + 1];
+    let mut prev = [0.0_f32; 33];
+    let mut curr = [0.0_f32; 33];
     for i in 0..n {
+        curr[0] = 0.0;
+        let ha = a[i];
         for j in 0..m {
-            let sim = frame_similarity(hamming64(a[i], b[j]));
+            let sim = frame_similarity(hamming64(ha, b[j]));
             // ハミング距離が 14 以下 (sim >= 0.41) の類似フレームのみ順序一致として加算
             let match_gain = if sim >= 0.41 { sim } else { 0.0 };
-            let diag = dp[i][j] + match_gain;
-            let skip = dp[i + 1][j].max(dp[i][j + 1]);
-            dp[i + 1][j + 1] = diag.max(skip);
+            let diag = prev[j] + match_gain;
+            let skip = curr[j].max(prev[j + 1]);
+            curr[j + 1] = diag.max(skip);
         }
+        prev[..=m].copy_from_slice(&curr[..=m]);
     }
 
     // 広告によるフレーム欠損を最大25%許容した基準長で正規化
     let base_len = (n.min(m) as f32 * 0.75).max(1.0);
-    ((dp[n][m] / base_len) * 100.0).clamp(0.0, 100.0)
+    ((prev[m] / base_len) * 100.0).clamp(0.0, 100.0)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -177,6 +221,64 @@ fn evaluate_pair(
         sequence: (seq_score * 10.0).round() / 10.0,
         avg_dist,
     }
+}
+
+/// 早期足切り付き高速ペア判定（残りの項目が満点でも min_similarity に届かなければ即スキップ）
+fn is_pair_match_fast(
+    a_hashes: &[u64],
+    a_hist: Option<&[u8; 32]>,
+    b_hashes: &[u64],
+    b_hist: Option<&[u8; 32]>,
+    use_frame: bool,
+    use_color: bool,
+    use_seq: bool,
+    min_similarity: f32,
+) -> bool {
+    let color_opt = if use_color {
+        compute_color_hist_score(a_hist, b_hist)
+    } else {
+        None
+    };
+
+    let w_frame = if use_frame { 0.45_f32 } else { 0.0 };
+    let w_seq = if use_seq { 0.35_f32 } else { 0.0 };
+    let w_color = if color_opt.is_some() { 0.20_f32 } else { 0.0 };
+    let weight_total = w_frame + w_seq + w_color;
+
+    if weight_total <= 0.0 {
+        let (frame_score, _) = compute_frame_best_match(a_hashes, b_hashes);
+        return frame_score >= min_similarity - 0.05;
+    }
+
+    let threshold_weighted = (min_similarity - 0.05) * weight_total;
+    let color_weighted = color_opt.unwrap_or(0.0) * w_color;
+
+    // 色彩スコアだけで残り満点 (w_frame + w_seq) * 100 でも届かないなら即スキップ
+    if color_weighted + (w_frame + w_seq) * 100.0 < threshold_weighted {
+        return false;
+    }
+
+    let frame_weighted = if use_frame {
+        let (frame_score, _) = compute_frame_best_match(a_hashes, b_hashes);
+        frame_score * w_frame
+    } else {
+        0.0
+    };
+
+    // フレーム＋色彩スコアで残り LCS が満点でも届かないなら重い LCS を丸ごとスキップ
+    if color_weighted + frame_weighted + w_seq * 100.0 < threshold_weighted {
+        return false;
+    }
+
+    let seq_weighted = if use_seq {
+        compute_sequence_lcs_score(a_hashes, b_hashes) * w_seq
+    } else {
+        0.0
+    };
+
+    let total = ((color_weighted + frame_weighted + seq_weighted) / weight_total).clamp(0.0, 100.0);
+    let rounded = (total * 10.0).round() / 10.0;
+    rounded >= min_similarity
 }
 
 struct UnionFind {
@@ -237,37 +339,47 @@ pub fn find_duplicate_groups(
     parsed.sort_by_key(|(v, _, _)| v.duration_ms);
 
     let n = parsed.len();
+    // Rayon で全 CPU コア並列に一致ペアを抽出（早期足切り＋ゼロアロケーション）
+    let matched_pairs: Vec<(usize, usize)> = (0..n)
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let dur_i = parsed[i].0.duration_ms;
+            // 広告挿入（前後・途中CM）を考慮し、長さの2倍または+3分までを比較対象に許容
+            let max_dur_j = if dur_i > 0 {
+                (dur_i * 2).max(dur_i + 180_000)
+            } else {
+                i64::MAX
+            };
+
+            let mut local = Vec::new();
+            let a_hashes = &parsed[i].1;
+            let a_hist = parsed[i].2.as_ref();
+
+            for j in (i + 1)..n {
+                let dur_j = parsed[j].0.duration_ms;
+                if dur_i > 0 && dur_j > max_dur_j {
+                    break;
+                }
+                if is_pair_match_fast(
+                    a_hashes,
+                    a_hist,
+                    &parsed[j].1,
+                    parsed[j].2.as_ref(),
+                    use_frame,
+                    use_color,
+                    use_seq,
+                    min_similarity,
+                ) {
+                    local.push((i, j));
+                }
+            }
+            local
+        })
+        .collect();
+
     let mut uf = UnionFind::new(n);
-
-    for i in 0..n {
-        let dur_i = parsed[i].0.duration_ms;
-        // 広告挿入（前後・途中CM）を考慮し、長さの2倍または+3分までを比較対象に許容
-        let max_dur_j = if dur_i > 0 {
-            (dur_i * 2).max(dur_i + 180_000)
-        } else {
-            i64::MAX
-        };
-
-        for j in (i + 1)..n {
-            let dur_j = parsed[j].0.duration_ms;
-            if dur_i > 0 && dur_j > max_dur_j {
-                break;
-            }
-
-            let scores = evaluate_pair(
-                &parsed[i].1,
-                parsed[i].2.as_ref(),
-                &parsed[j].1,
-                parsed[j].2.as_ref(),
-                use_frame,
-                use_color,
-                use_seq,
-            );
-
-            if scores.total >= min_similarity {
-                uf.union(i, j);
-            }
-        }
+    for (i, j) in matched_pairs {
+        uf.union(i, j);
     }
 
     // グループ収集
